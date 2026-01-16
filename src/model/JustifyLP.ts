@@ -128,7 +128,7 @@ const makeItems = (l: StorylineLayer<WithAlignedGroups>, r: StorylineLayer<WithA
       }
       if (yla < yra) { // downward
         let stop = false;
-        for (let j = i + 1; !stop && j < cl.length; j++) {
+        for (let j = i + 1; !stop && j < cr.length; j++) {
           ifDefined(checkItem(chars.get(cr[j]!)), ([charB, ylb, yrb]) => {
             if (checkPair(yla, yra, ylb, yrb)) {
               charA.rightGap = [yrb - yra, charB.char];

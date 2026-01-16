@@ -30,7 +30,7 @@ export const OneShot = ({ }: Props) => {
     if (story.kind === 'error') { return story; }
     const aligned = await fakeAlign(story.story, json);
     if (aligned === undefined) { return { kind: "error" as const, msg: "could not align storyline" }; }
-    const fragments = await justifyLayers(aligned, { blockHandling: 'continuous', layerStyle: 'condensed' });
+    const fragments = await justifyLayers(aligned, { blockHandling: 'lp', layerStyle: 'condensed' });
     setState({ kind: 'show', story: aligned, fragments });
     return { kind: "pass" as const, };
   }
