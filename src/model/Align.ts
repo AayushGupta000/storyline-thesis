@@ -70,8 +70,9 @@ export const align = async <S extends {}, L extends {}, G extends {}>(
       const bounds = yVars.map(id => ({ lb: 0, id, ub: m }));
       const yMax = qpVar("ymax")
       const yMConstraints = yVars.map(yv => yMax.greaterThanOrEqual(qpVar(yv)));
+      const validInequalities = identicalLayers(r)
       const problem = fmtQP(
-        [...yConstraints, ...zConstraints, ...cConstraints, ...yMConstraints],
+        [...yConstraints, ...zConstraints, ...cConstraints, ...yMConstraints, ...validInequalities],
         obj.plus(yMax.scale(1 / m)),
         'min',
         bounds,
@@ -232,7 +233,7 @@ const alignCenter = async <S extends {}, L extends {}, G extends {}>(
 const bigM = (story: Storyline) =>
   story.layers.flatMap(l => l.groups.map(g => g.characters.length)).reduce((a, b) => a + b)
 
-const mkWiggleCount = (cl: CharLines, m: number): [QPConstraint[], QPTerm] => {
+const mkWiggleCount = (cl: CharLines, m: number) => {
   const constraints = [...cl.values()
     .flatMap(line => windows2(line))
     .flatMap(([p, q], i) => {
@@ -242,5 +243,18 @@ const mkWiggleCount = (cl: CharLines, m: number): [QPConstraint[], QPTerm] => {
       return [a.lessThanOrEqual(b.plus(z.scale(m))), a.greaterThanOrEqual(b.minus(z.scale(m)))];
     })];
   const opt = _.range(0, constraints.length / 2).reduce((sum, i) => sum.plus(qpVar(`z${i}`)), qpNum(0));
-  return [constraints, opt];
+  return [constraints, opt] as const;
+}
+
+const identicalLayers = (r: Storyline<WithRealizedGroups>) => {
+  const constrs: QPConstraint[] = [];
+  windows2(r.layers).forEach(([a, b], i) => {
+    if (_.isEqual(a.groups, b.groups)) {
+      a.groups.forEach((g, j) => {
+        constrs.push(qpVar(`l${i}g${j}`).equalTo(qpVar(`l${i + 1}g${j}`)));
+      });
+    }
+  });
+  console.info(`derived ${constrs.length} valid inequalities from identical layers`)
+  return constrs
 }
