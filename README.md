@@ -49,7 +49,9 @@ python3 -m http.server
 Publication
 -----------
 
-Most of the algorithms are described in an upcoming publication at GD2025.
+Most of the algorithms are described in
+
+Alexander Dobler, Tim Hegemann, Martin Nöllenburg, and Alexander Wolff.  [Optimizing Wiggle in Storylines.](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.GD.2025.39)  In International Symposium on Graph Drawing and Network Visualization (GD), Volume 357 of LIPIcs, pp. 39:1--39:17, 2025.
 
 
 Contributors
