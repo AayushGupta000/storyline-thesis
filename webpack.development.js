@@ -16,6 +16,8 @@ module.exports = merge(common, {
         compress: true,
         open: true,
         static: './build',
+        // crossing minimization backend (npm run serve)
+        proxy: [{ context: ['/api'], target: 'http://127.0.0.1:8771' }],
     },
     stats: {
         errorDetails: true,

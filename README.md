@@ -1,8 +1,51 @@
 <!--- SPDX-FileCopyrightText: 2025 Tim Hegemann <hegemann@informatik.uni-wuerzburg.de>
       SPDX-License-Identifier: CC-BY-SA-4.0
 --->
+NarratiViz ILP
+==============
+
+> This is a copy of NarratiViz extended with **exact crossing minimization**: every
+> `.master` file is first reordered with the Gurobi ILP solver from
+> `../revisiting_ilps_code` (`storyline_sl`) and only then passed to the wiggle
+> optimization and drawn.  The original app lives in `../narrativiz`.
+>
+> **Run it**
+>
+> ```
+> npm run build      # once, or after changing src/
+> npm run serve      # http://127.0.0.1:8771/
+> ```
+>
+> `npm run serve` starts `server/ilp-server.js`, which serves `build/` and the
+> `/api/optimize` endpoint.  On Windows it runs the Linux solver binary through WSL
+> (Gurobi and its license must be set up inside WSL); on Linux it runs it directly.
+> Environment variables: `PORT` (default 8771), `SOLVER_PATH` (default
+> `../revisiting_ilps_code/Source Code/build/storyline_sl`), `WSL_DISTRO`,
+> `WORK_DIR` (default OS temp dir), `KEEP_TMP=1` (keep the solver's working files).
+>
+> For development use `npm start` (webpack dev server) together with `npm run serve`;
+> `/api` requests are proxied to the backend.
+>
+> **Pipeline** (`server/masterSl.js`): `.master` → `.sl` (same rules as `master2sl.js`:
+> layers with < 2 characters and repeated layers are not sent to the solver) →
+> `storyline_sl <file>.sl --result-to-sl <options>` → optimized orderings written back
+> into the original `.master` text (comments, titles and active lists are kept) →
+> parsed and drawn as usual.  Solver options (formulation, symmetry breaking,
+> rounding, start heuristic, time limit, seed) are chosen on the start page and
+> remembered in the browser.
+>
+> **Intermediate solutions**: each run is a job (`POST /api/jobs`, poll
+> `GET /api/jobs/<id>?from=<n>`, stop with `DELETE /api/jobs/<id>`).  A `gurobi.env`
+> with `SolFiles inter` in the job directory makes Gurobi write every new incumbent
+> to `inter_<n>.sol`; the server decodes the `ord_t_a_b` variables of each into a
+> `.master` file (same rule as `storylines::getResult`).  With "browse while solving"
+> on, a page with a slider over all solutions (input order first) appears after
+> loading; you can stop the solver at any time and continue with any solution.
+> Crossing counts shown are recounted from the orderings: for some heuristic
+> incumbents Gurobi's objective overstates the true count by one or two.
+
 NarratiViz
-==========
+----------
 
 Storyline visualizations show interactions between a given set of characters over time.
 Each character is represented by an x-monotone curve.  A meeting among characters requires

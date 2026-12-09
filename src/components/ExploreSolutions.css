@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+.explore {
+  font-size: medium;
+}
+
+.explore-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1ex;
+  margin: 1ex;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background-color: #f3f3f3;
+}
+
+.explore-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.8ex;
+  padding: 1px 10px;
+  border-radius: 1ex;
+  background-color: #e6e6e6;
+}
+
+.explore-status-done { background-color: var(--pk-light-green); }
+.explore-status-error { background-color: var(--pk-light-red); }
+
+.explore-error {
+  margin: 1ex;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background-color: var(--pk-light-red);
+}
+
+.explore-error p { margin: 0; }
+
+.explore-error pre {
+  max-height: 160px;
+  overflow: auto;
+  font-size: x-small;
+  white-space: pre-wrap;
+}
+
+/* crossings per candidate: one bar each */
+.explore-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 48px;
+  margin: 1ex 1ex 0;
+  padding: 0 2px;
+  border-bottom: 1px solid #ccc;
+  overflow-x: auto;
+}
+
+.explore-strip-item {
+  flex: 1 0 6px;
+  max-width: 28px;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  cursor: pointer;
+}
+
+.explore-strip-bar {
+  width: 100%;
+  background-color: #b8b8b8;
+  border-radius: 2px 2px 0 0;
+}
+
+.explore-strip-item:hover .explore-strip-bar { background-color: #8a8a8a; }
+.explore-strip-input .explore-strip-bar { background-color: #dcdcdc; }
+.explore-strip-selected .explore-strip-bar,
+.explore-strip-selected:hover .explore-strip-bar { background-color: var(--pk-dark-blue); }
+
+.explore-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1ex;
+  margin: 1ex;
+}
+
+.explore-controls input[type=range] {
+  flex: 1 1 200px;
+  min-width: 120px;
+}
+
+.explore-label {
+  flex: 1 1 100%;
+}
+
+.explore-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1ex;
+  margin: 1ex;
+}
+
+.explore button {
+  font-size: medium;
+  padding: 3px 12px;
+  border: 1px solid #808080;
+  border-radius: 1ex;
+  background-color: white;
+  cursor: pointer;
+}
+
+.explore button:hover:not(:disabled) { background-color: #eee; }
+.explore button:disabled { opacity: 0.4; cursor: default; }
+
+.explore .explore-primary {
+  border-color: var(--pk-dark-green);
+  background-color: var(--pk-light-green);
+}
+
+.explore-hint {
+  color: #777;
+  font-size: small;
+}
+
+.explore-drawing {
+  position: relative;
+  min-height: 120px;
+}
+
+.explore-computing .storyline-container {
+  opacity: 0.35;
+}
+
+.explore-computing-label {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.8ex;
+  padding: 2px 10px;
+  border-radius: 1ex;
+  background-color: white;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}

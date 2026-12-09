@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+.storyline-selecting {
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.sel-char {
+  stroke: var(--pk-dark-blue);
+  stroke-width: 4;
+}
+
+.sel-meeting {
+  fill: var(--pk-light-orange);
+  stroke: var(--pk-dark-orange);
+  stroke-width: 2;
+}
+
+.sel-dimmed {
+  opacity: 0.25;
+}
+
+.selection-region {
+  fill: rgba(31, 120, 180, 0.08);
+  stroke: #1f78b4;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.selection-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1ex 2ex;
+  margin: 1ex;
+  font-size: medium;
+}
+
+.selection-toolbar-label {
+  color: #555;
+}
+
+.selection-summary {
+  color: #333;
+  /* fixed width so a changing count never re-wraps the toolbar and shifts the drawing */
+  display: inline-block;
+  min-width: 21em;
+  white-space: nowrap;
+}
+
+.selection-toolbar button {
+  font-size: medium;
+  padding: 0 10px;
+  border: 1px solid #808080;
+  border-radius: 1ex;
+  background-color: white;
+  cursor: pointer;
+}
+
+.selection-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.selection-hint {
+  color: #777;
+  font-size: small;
+}
+
+.selection-details {
+  margin: 0 1ex 1ex;
+  font-size: small;
+}
+
+.selection-details ul {
+  margin: 4px 0;
+  padding-left: 20px;
+  max-height: 160px;
+  overflow: auto;
+}

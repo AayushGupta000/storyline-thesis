@@ -63,6 +63,16 @@ export const masterFiles = (onSuccess: (story: MasterStoryline) => void): Props[
     return result;
   }
 
+/** Like `masterFiles`, but also hands the raw file contents and the file name to the callback. */
+export const masterFilesWithSource =
+  (onSuccess: (story: MasterStoryline, raw: string, fileName: string) => void): Props['handler'] =>
+    async (file: File) => {
+      const str = await file.text();
+      const result = parseMaster(str);
+      if (result.kind === 'pass') { onSuccess(result.story, str, file.name) };
+      return result;
+    }
+
 export const parseMaster = (raw: string) => {
   const parsed = sgbFile('loose', 'master').parse(raw);
   if (!parsed.status) {

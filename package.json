@@ -1,11 +1,12 @@
 {
-  "name": "narrativiz",
+  "name": "narrativiz-ilp",
   "version": "0.1.0",
   "description": "Visualize storyline data from various sources",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "build": "webpack --config webpack.production.js",
     "start": "webpack serve --config webpack.development.js",
+    "serve": "node server/ilp-server.js",
     "build-experiments": "webpack --config webpack.experiments.js"
   },
   "author": "Tim Hegemann",
