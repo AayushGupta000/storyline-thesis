@@ -81,3 +81,9 @@
   max-height: 160px;
   overflow: auto;
 }
+
+.selection-span {
+  fill: rgba(31, 120, 180, 0.07);
+  stroke: none;
+  pointer-events: none;
+}

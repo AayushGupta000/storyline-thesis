@@ -5,9 +5,20 @@
  * which is unique per layer (see the 'meeting' DrawingFrag).
  */
 
-export type Selection = { characters: ReadonlySet<string>, interactions: ReadonlySet<string> };
+/** Inclusive range of layer indices, ordered: [first, last]. */
+export type LayerSpan = readonly [number, number];
 
-export const emptySelection: Selection = { characters: new Set(), interactions: new Set() };
+/**
+ * `span` is the range of layers covered horizontally by the regions that built the selection
+ * (the part of the drawing a selection-priority optimization works on).
+ */
+export type Selection = {
+  characters: ReadonlySet<string>,
+  interactions: ReadonlySet<string>,
+  span: LayerSpan | null,
+};
+
+export const emptySelection: Selection = { characters: new Set(), interactions: new Set(), span: null };
 
 export const interactionKey = (layer: number, topChar: string) => `${layer}:${topChar}`;
 
@@ -22,11 +33,32 @@ export type SelectionTool = 'off' | 'box' | 'lasso';
 export type SelectionTarget = 'characters' | 'interactions' | 'both';
 export type SelectionCombine = 'replace' | 'add' | 'subtract';
 
+const hullSpan = (a: LayerSpan | null, b: LayerSpan | null): LayerSpan | null =>
+  a === null ? b : b === null ? a : [Math.min(a[0], b[0]), Math.max(a[1], b[1])];
+
 export const combineSelection = (base: Selection, hits: Selection, mode: SelectionCombine): Selection => {
   if (mode === 'replace') { return hits; }
   const op = (b: ReadonlySet<string>, h: ReadonlySet<string>) =>
     mode === 'add' ? new Set([...b, ...h]) : new Set([...b].filter(x => !h.has(x)));
-  return { characters: op(base.characters, hits.characters), interactions: op(base.interactions, hits.interactions) };
+  const result = { characters: op(base.characters, hits.characters), interactions: op(base.interactions, hits.interactions) };
+  // adding widens the span; removing keeps it (unless nothing is left)
+  const span = mode === 'add' ? hullSpan(base.span, hits.span) : base.span;
+  return { ...result, span: result.characters.size + result.interactions.size === 0 ? null : span };
+};
+
+/** Horizontal extent of each layer in the drawing (SVG user units), indexed by layer. */
+export type LayerExtent = { layer: number, x0: number, x1: number };
+
+/**
+ * The layers "under" a horizontal range: from the last layer starting at or before x0 to the first
+ * layer ending at or after x1, so a region drawn between two layers covers the transition between them.
+ */
+export const layersUnder = (extents: readonly LayerExtent[], x0: number, x1: number): LayerSpan | null => {
+  if (extents.length === 0) { return null; }
+  let lo = extents[0]!.layer, hi = extents[extents.length - 1]!.layer;
+  for (const e of extents) { if (e.x0 <= x0) { lo = e.layer; } }
+  for (let i = extents.length - 1; i >= 0; i--) { if (extents[i]!.x1 >= x1) { hi = extents[i]!.layer; } }
+  return lo <= hi ? [lo, hi] : [hi, lo];
 };
 
 // --- geometry ------------------------------------------------------------------

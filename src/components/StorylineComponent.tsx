@@ -2,11 +2,11 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { cls, matchByKind, pushMMap, unimplemented, windows2 } from "../model/Utils";
 import {
-  combineSelection, curveHit, emptySelection, interactionKey, isEmptySelection, Pt, Region, regionBBox, Sampled,
-  Selection, SelectionCombine, SelectionTarget, SelectionTool, shapeHit,
+  combineSelection, curveHit, emptySelection, interactionKey, isEmptySelection, LayerExtent, layersUnder, Pt, Region,
+  regionBBox, Sampled, Selection, SelectionCombine, SelectionTarget, SelectionTool, shapeHit,
 } from "../model/Selection";
 import "./Selection.css";
 import { corners, DrawingFrag, JustifyConfig, justifyLayers, Pos, SLine } from "../model/Justify";
@@ -57,6 +57,7 @@ export const StorylineComponent = ({
   const dragRef = useRef<Drag | null>(null);
   const [dragRegion, setDragRegion] = useState<Region | null>(null);
   const active = tool !== 'off' && onSelectionChange !== undefined;
+  const extents = useMemo(() => layerExtents(fragments, oneDistance), [fragments, oneDistance]);
 
   // geometry changes with every new layout -> resample lazily on the next selection
   useEffect(() => { samplesRef.current = null; }, [fragments, oneDistance]);
@@ -78,12 +79,13 @@ export const StorylineComponent = ({
   };
 
   const hits = (region: Region): Selection => {
-    if (!samplesRef.current) { samplesRef.current = sampleDrawing(svgRef.current!, oneDistance); }
+    if (!samplesRef.current) { samplesRef.current = sampleDrawing(svgRef.current!, fragments, oneDistance); }
     const { chars, meetings } = samplesRef.current;
     const bb = regionBBox(region);
     return {
       characters: new Set(target === 'interactions' ? [] : chars.filter(s => curveHit(s, region, bb)).map(s => s.id)),
       interactions: new Set(target === 'characters' ? [] : meetings.filter(s => shapeHit(s, region, bb)).map(s => s.id)),
+      span: layersUnder(extents, bb.x0, bb.x1),
     };
   };
 
@@ -132,36 +134,106 @@ export const StorylineComponent = ({
     <svg ref={svgRef} viewBox={`${x - 10} ${y - 10} ${w + 20} ${h + 20}`} width={w + 30}
       {...cls({ "storyline-selecting": active })}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+      {selection.span && !isEmptySelection(selection) ? drawSpan(extents, selection.span, y - 10, h + 20) : ""}
       {drawFrags(oneDistance, fragments, selection)}
       {dragRegion ? drawRegion(dragRegion) : ""}
     </svg>
   </div>;
 }
 
+/** Horizontal extent of every layer, from its meeting shapes (scaled to SVG user units). */
+const layerExtents = (frags: DrawingFrag[], s: number): LayerExtent[] => {
+  const byLayer = new Map<number, { x0: number, x1: number }>();
+  frags.forEach(f => {
+    if (f.kind !== 'meeting') { return; }
+    const e = byLayer.get(f.layer);
+    const [x0, x1] = [f.pos.x * s, (f.pos.x + f.dx) * s];
+    byLayer.set(f.layer, e ? { x0: Math.min(e.x0, x0), x1: Math.max(e.x1, x1) } : { x0, x1 });
+  });
+  return [...byLayer.entries()].sort(([a], [b]) => a - b).map(([layer, e]) => ({ layer, ...e }));
+};
+
+/** A light band behind the layers of the selection's span. */
+const drawSpan = (extents: LayerExtent[], [first, last]: readonly [number, number], y: number, h: number) => {
+  const inSpan = extents.filter(e => e.layer >= first && e.layer <= last);
+  if (inSpan.length === 0) { return ""; }
+  const pad = 6;
+  const x0 = Math.min(...inSpan.map(e => e.x0)) - pad, x1 = Math.max(...inSpan.map(e => e.x1)) + pad;
+  return <rect {...cls("selection-span")} x={x0} y={y} width={x1 - x0} height={h} />;
+};
+
 const drawRegion = (r: Region) => r.kind === 'box'
   ? <rect {...cls("selection-region")} x={Math.min(r.a[0], r.b[0])} y={Math.min(r.a[1], r.b[1])}
     width={Math.abs(r.b[0] - r.a[0])} height={Math.abs(r.b[1] - r.a[1])} />
   : <polygon {...cls("selection-region")} points={r.pts.map(p => p.join(",")).join(" ")} />;
 
-/** Sample the rendered character and interaction paths (in SVG user units). */
-const sampleDrawing = (svg: SVGSVGElement, oneDistance: number) => {
-  const step = Math.max(1, oneDistance / 8);
-  const sample = (el: SVGPathElement, id: string): Sampled => {
-    const len = el.getTotalLength();
-    const n = Math.max(2, Math.ceil(len / step) + 1);
-    const xs = new Float64Array(n), ys = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const p = el.getPointAtLength((len * i) / (n - 1));
-      xs[i] = p.x; ys[i] = p.y;
-    }
-    const b = el.getBBox();
-    return { id, xs, ys, bbox: { x0: b.x, y0: b.y, x1: b.x + b.width, y1: b.y + b.height } };
+/**
+ * Sample the drawn characters and interactions (in SVG user units) for hit-testing.
+ * Computed from the layout fragments rather than the rendered paths: getPointAtLength on a whole
+ * character path costs time proportional to its number of segments, which made the first selection
+ * on large drawings take minutes. Horizontal stretches and meeting outlines are sampled directly;
+ * only the short S-curves go through a scratch path element (two arcs each, so that stays cheap and
+ * matches the rendered geometry exactly).
+ */
+const sampleDrawing = (svg: SVGSVGElement, frags: DrawingFrag[], s: number) => {
+  const step = Math.max(1, s / 8);
+  const scratch = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  scratch.setAttribute("visibility", "hidden");
+  svg.appendChild(scratch);
+
+  type Acc = { xs: number[], ys: number[] };
+  const chars = new Map<string, Acc>();
+  const acc = (id: string) => { let a = chars.get(id); if (!a) { a = { xs: [], ys: [] }; chars.set(id, a); } return a; };
+  const line = (a: Acc, x0: number, y0: number, x1: number, y1: number) => {
+    const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / step));
+    for (let i = 0; i <= n; i++) { a.xs.push(x0 + (x1 - x0) * i / n); a.ys.push(y0 + (y1 - y0) * i / n); }
   };
-  return {
-    chars: [...svg.querySelectorAll<SVGPathElement>("path[data-char]")].map(el => sample(el, el.dataset["char"]!)),
-    meetings: [...svg.querySelectorAll<SVGPathElement>("path[data-interaction]")]
-      .map(el => sample(el, el.dataset["interaction"]!)),
-  };
+  const meetings: Sampled[] = [];
+
+  try {
+    frags.forEach(frag => matchByKind(frag, {
+      "char-init": ci => line(acc(ci.char.id), ci.pos.x * s, ci.pos.y * s, (ci.pos.x + ci.dx) * s, ci.pos.y * s),
+      "char-line": cl => {
+        const a = acc(cl.char.id);
+        const sl = scaleSLine(cl.sLine, s);
+        const [x0, y0] = [cl.pos.x * s, cl.pos.y * s];
+        const curve = sLine2svg(sl);
+        if (curve.startsWith("a")) {
+          scratch.setAttribute("d", `M ${x0} ${y0} ${curve}`);
+          const len = scratch.getTotalLength();
+          const n = Math.max(2, Math.ceil(len / step));
+          for (let i = 0; i <= n; i++) { const p = scratch.getPointAtLength(len * i / n); a.xs.push(p.x); a.ys.push(p.y); }
+        } else if (sl.dx > 0) {
+          line(a, x0, y0, x0 + sl.dx, y0);
+        }
+        line(a, x0 + sl.dx, y0 + sl.dy, (cl.pos.x + cl.dx) * s, y0 + sl.dy);
+      },
+      meeting: m => {
+        if (!(m.dy > 0)) { return; } // single characters are not interactions
+        const a: Acc = { xs: [], ys: [] };
+        const [cx, top, r, h] = [(m.pos.x + m.dx / 2) * s, m.pos.y * s, m.dx * s / 3, m.dy * s];
+        const arc = (cy: number, from: number) => {
+          for (let i = 0; i <= 12; i++) { const t = from + Math.PI * i / 12; a.xs.push(cx + r * Math.cos(t)); a.ys.push(cy + r * Math.sin(t)); }
+        };
+        arc(top, Math.PI);      // upper cap
+        line(a, cx + r, top, cx + r, top + h);
+        arc(top + h, 0);        // lower cap
+        line(a, cx - r, top + h, cx - r, top);
+        meetings.push(toSampled(interactionKey(m.layer, m.topChar), a.xs, a.ys));
+      },
+    }));
+  } finally {
+    scratch.remove();
+  }
+  return { chars: [...chars.entries()].map(([id, a]) => toSampled(id, a.xs, a.ys)), meetings };
+};
+
+const toSampled = (id: string, xs: number[], ys: number[]): Sampled => {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < xs.length; i++) {
+    x0 = Math.min(x0, xs[i]!); x1 = Math.max(x1, xs[i]!); y0 = Math.min(y0, ys[i]!); y1 = Math.max(y1, ys[i]!);
+  }
+  return { id, xs: Float64Array.from(xs), ys: Float64Array.from(ys), bbox: { x0, y0, x1, y1 } };
 };
 
 // export const FakeStoryComponent = ({ }: {}) => {

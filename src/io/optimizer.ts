@@ -128,3 +128,46 @@ export const optimizeCrossings = async (
     ? { kind: 'pass', master: json.master, stats: json.stats }
     : { kind: 'error', msg: json.error ?? "unknown error", ...(json.log ? { log: json.log } : {}) };
 };
+
+// --- selection-priority optimization (a window of layers around the selection) -----------
+
+export type CrossingCounts = { total: number, selected: number };
+
+export type SelectionOptimization = {
+  master: string,
+  before: CrossingCounts,
+  after: CrossingCounts,
+  /** 'time-limit': the best layout found in time (never worse than the input under the weighted objective) */
+  status: 'optimal' | 'time-limit' | 'other',
+  wallTime: number,
+  window: { span: [number, number], free: [number, number], masterSpan: [number, number], margin: number, W: number },
+};
+
+export type SelectionOptimizationRequest = {
+  master: string,
+  characters: string[],
+  span: readonly [number, number],
+  margin: number,
+  weight: '1' | '3' | '10' | 'strict',
+  timeLimit: number,
+};
+
+/** Re-optimize a window of layers; rejects with an AbortError when `signal` fires. */
+export const optimizeSelection = async (req: SelectionOptimizationRequest, signal: AbortSignal):
+  Promise<{ kind: 'pass', result: SelectionOptimization } | { kind: 'error', msg: string, log?: string }> => {
+  let resp: Response;
+  try {
+    resp = await fetch("api/optimize-selection", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal,
+      body: JSON.stringify({ ...req, weight: req.weight === 'strict' ? 'strict' : Number(req.weight) }),
+    });
+  } catch (err) {
+    if (signal.aborted) { throw err; }
+    return { kind: 'error', msg: "backend not reachable (start it with: npm run serve)" };
+  }
+  const json = await resp.json().catch(() => null);
+  if (!json || !json.ok) {
+    return { kind: 'error', msg: json?.error ?? `backend answered ${resp.status}`, ...(json?.log ? { log: json.log } : {}) };
+  }
+  return { kind: 'pass', result: json as SelectionOptimization };
+};

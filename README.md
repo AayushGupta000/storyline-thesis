@@ -21,7 +21,8 @@ NarratiViz ILP
 > (Gurobi and its license must be set up inside WSL); on Linux it runs it directly.
 > Environment variables: `PORT` (default 8771), `SOLVER_PATH` (default
 > `../revisiting_ilps_code/Source Code/build/storyline_sl`), `WSL_DISTRO`,
-> `WORK_DIR` (default OS temp dir), `KEEP_TMP=1` (keep the solver's working files).
+> `WORK_DIR` (default OS temp dir), `KEEP_TMP=1` (keep the solver's working files),
+> `GUROBI_HOME` (default `/opt/gurobi1303/linux64`, used for `gurobi_cl`, see below).
 >
 > For development use `npm start` (webpack dev server) together with `npm run serve`;
 > `/api` requests are proxied to the backend.
@@ -43,6 +44,18 @@ NarratiViz ILP
 > loading; you can stop the solver at any time and continue with any solution.
 > Crossing counts shown are recounted from the orderings: for some heuristic
 > incumbents Gurobi's objective overstates the true count by one or two.
+>
+> **Optimize a selection** (`server/window.js`, `POST /api/optimize-selection`): on the
+> final page, select characters/interactions with the box or lasso; the layers under
+> the drawn regions form the selection's *span* (shown as a light band).  "optimize
+> selection" re-solves only the span plus a margin of layers on each side, keeping
+> every other layer fixed, with crossings that involve a selected character inside the
+> span weighted 1×/3×/10× or *strict* (a weight larger than all other crossing terms
+> together, i.e. first the fewest selected crossings, then the fewest other ones).
+> The window is a separate linear-ordering ILP written as an LP file and solved with
+> Gurobi's `gurobi_cl`, starting from the current layout (60 s limit); `storyline_sl`
+> is not involved.  The result is shown as a preview with the before/after counts and
+> can be accepted or reverted.
 
 NarratiViz
 ----------

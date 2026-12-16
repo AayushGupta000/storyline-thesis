@@ -27,6 +27,7 @@ const { spawn, spawnSync } = require('child_process');
 const {
   ConversionError, parseMaster, masterToSl, applySlResult, applyLayerGroups, decodeSol, countCrossings,
 } = require('./masterSl');
+const { buildWindowModel, decodeWindowSol, windowStats, applyWindow } = require('./window');
 
 const PORT = parseInt(process.env.PORT || '8771', 10);
 const BUILD_DIR = path.resolve(__dirname, '..', 'build');
@@ -35,6 +36,10 @@ const SOLVER_PATH = process.env.SOLVER_PATH ||
 const WORK_DIR = process.env.WORK_DIR || os.tmpdir();
 const USE_WSL = process.platform === 'win32';
 const WSL_PREFIX = process.env.WSL_DISTRO ? ['-d', process.env.WSL_DISTRO] : [];
+
+// Gurobi installation used for the selection-window models (solved with its command-line tool)
+const GUROBI_HOME = process.env.GUROBI_HOME || '/opt/gurobi1303/linux64';
+const GUROBI_CL = `${GUROBI_HOME}/bin/gurobi_cl`;
 
 const FORMULATIONS = ['STANDARD', 'CALLBACK', 'LAZY', 'QUADRATIC', 'QUADRATICLAZY', 'EXPERIMENTAL',
   'EXPERIMENTALLAZY', 'QUADRATICEXPERIMENTAL', 'QUADRATICEXPERIMENTALLAZY'];
@@ -79,9 +84,18 @@ function solverArgs(o = {}) {
 /** Run storyline_sl on `<dir>/instance.sl`. Resolves with stdout+stderr; rejects if the run is cancelled. */
 function runSolver(dir, args, signal) {
   const slFile = toSolverPath(path.join(dir, 'instance.sl'));
+  return runProcess(dir, SOLVER_PATH.startsWith('/') ? SOLVER_PATH : toSolverPath(SOLVER_PATH), [slFile, ...args], {}, signal);
+}
+
+/**
+ * Run a (Linux) program with working directory `dir`, through WSL on Windows. The command line must
+ * contain the name of `dir` (e.g. an absolute input path) so that a cancelled run can be found by pkill.
+ */
+function runProcess(dir, exe, args, env, signal) {
+  const envArgs = Object.entries(env).map(([k, v]) => `${k}=${v}`);
   const [cmd, cmdArgs, opts] = USE_WSL
-    ? ['wsl.exe', [...WSL_PREFIX, '--cd', dir, '-e', SOLVER_PATH.startsWith('/') ? SOLVER_PATH : toSolverPath(SOLVER_PATH), slFile, ...args], {}]
-    : [SOLVER_PATH, [slFile, ...args], { cwd: dir }];
+    ? ['wsl.exe', [...WSL_PREFIX, '--cd', dir, '-e', ...(envArgs.length ? ['env', ...envArgs] : []), exe, ...args], {}]
+    : [exe, args, { cwd: dir, env: { ...process.env, ...env } }];
 
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, cmdArgs, { ...opts, windowsHide: true });
@@ -326,6 +340,73 @@ async function optimize(body, signal) {
 }
 
 // ---------------------------------------------------------------------------
+// selection-priority re-optimization: solve only a window of layers (see window.js)
+
+const removeDir = dir => {
+  if (process.env.KEEP_TMP) return;
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  catch (err) { console.log(`  warning: could not remove ${dir}: ${err.message}`); }
+};
+
+/**
+ * body: { master, characters: string[], span: [first, last] (master layer indices),
+ *         margin, weight: 1 | 3 | 10 | 'strict', timeLimit }
+ */
+async function optimizeSelection(body, signal) {
+  const master = parseMaster(String(body.master ?? ''));
+  const model = buildWindowModel(master, {
+    characters: Array.isArray(body.characters) ? body.characters : [],
+    span: Array.isArray(body.span) && body.span.length === 2 ? body.span.map(Number) : [0, 0],
+    margin: body.margin, weight: body.weight,
+  });
+  const timeLimit = int(body.timeLimit, 1, 3600, 60);
+  const startedAt = Date.now();
+  const dir = fs.mkdtempSync(path.join(WORK_DIR, 'nvwin-'));
+  let stopped = false;
+  try {
+    fs.writeFileSync(path.join(dir, 'window.lp'), model.lp);
+    fs.writeFileSync(path.join(dir, 'start.mst'), model.start);
+    const { code, output } = await runProcess(dir, GUROBI_CL, [
+      `TimeLimit=${timeLimit}`, 'MIPGap=0', 'MIPGapAbs=0.5', 'ResultFile=window.sol', 'InputFile=start.mst',
+      toSolverPath(path.join(dir, 'window.lp')),
+    ], { LD_LIBRARY_PATH: `${GUROBI_HOME}/lib` }, signal);
+
+    const solFile = path.join(dir, 'window.sol');
+    if (!fs.existsSync(solFile)) {
+      throw Object.assign(new Error(`gurobi_cl did not produce a solution (exit code ${code})`), { log: tail(output) });
+    }
+    const groups = decodeWindowSol(fs.readFileSync(solFile, 'utf8'), model);
+    let applied = applyWindow(master, model, groups);
+    const before = windowStats(master.layers.map(l => l.groups), model);
+    let after = windowStats(applied.optimizedLayers, model);
+    // Gurobi may return a different ordering of equal cost; only replace the layout if it is better
+    const weighted = s => model.window.W * s.selected + (s.total - s.selected);
+    if (weighted(after) >= weighted(before)) {
+      applied = { master: master.lines.join('\n') };
+      after = before;
+    }
+    const result = {
+      master: applied.master,
+      before, after,
+      status: /Optimal solution found/.test(output) ? 'optimal' : /Time limit reached/.test(output) ? 'time-limit' : 'other',
+      wallTime: (Date.now() - startedAt) / 1000,
+      window: model.window,
+      size: model.size,
+      log: tail(output, 15),
+    };
+    console.log(`window [${model.window.free}] (span ${model.window.span}, W=${model.window.W}): ` +
+      `selected ${before.selected} -> ${after.selected}, total ${before.total} -> ${after.total}, ` +
+      `${result.status}, ${result.wallTime}s, ${model.size.binaries} binaries`);
+    return result;
+  } catch (err) {
+    stopped = signal.aborted;
+    throw err;
+  } finally {
+    if (stopped) setTimeout(() => removeDir(dir), 2000); else removeDir(dir);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // HTTP
 
 const MIME = {
@@ -418,6 +499,21 @@ const server = http.createServer((req, res) => {
     });
   }
 
+  // re-optimize a window around a selection, answers when gurobi_cl has finished
+  if (pathname === '/api/optimize-selection' && req.method === 'POST') {
+    return readJsonBody(req, res, async body => {
+      const controller = new AbortController();
+      res.on('close', () => { if (!res.writableFinished) controller.abort(); });
+      try {
+        sendJson(res, 200, { ok: true, ...(await optimizeSelection(body, controller.signal)) });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        console.log(`  selection window failed: ${err instanceof ConversionError || err.log ? err.message : err.stack}`);
+        sendJson(res, err instanceof ConversionError ? 422 : 500, { ok: false, error: err.message, log: err.log });
+      }
+    });
+  }
+
   if (req.method === 'GET') return serveStatic(req, res);
   res.writeHead(405); res.end();
 });
@@ -429,4 +525,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, optimize, startJob, jobView };
+module.exports = { server, optimize, optimizeSelection, startJob, jobView };

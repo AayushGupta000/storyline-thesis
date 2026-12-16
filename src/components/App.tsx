@@ -12,13 +12,16 @@ import { defaultConfig, UserConfig } from "../model/Config";
 import { SettingsComponent } from "./SettingsComponent";
 import { printMetrics } from "../model/Metrics";
 import { MasterStoryline } from "../io/sgb";
-import { BackendHealth, checkBackend, JobView, OptimizationStats, pollJob, startJob, stopJob } from "../io/optimizer";
+import {
+  BackendHealth, checkBackend, JobView, OptimizationStats, optimizeSelection, pollJob, SelectionOptimization, startJob, stopJob,
+} from "../io/optimizer";
 import { Candidate, ExploreSolutions, JobProgress, Laid } from "./ExploreSolutions";
 import { describeOptimizerConfig, loadOptimizerConfig, OptimizerConfig, saveOptimizerConfig } from "../model/OptimizerConfig";
 import { OptimizerSettings } from "./OptimizerSettings";
 import { InstanceInfo, OptimizationSummary, OptimizingDialog } from "./OptimizingDialog";
 import { SelectionDetails, SelectionToolbar } from "./SelectionToolbar";
-import { emptySelection, Selection, SelectionTarget, SelectionTool } from "../model/Selection";
+import { emptySelection, interactionKey, parseInteractionKey, Selection, SelectionTarget, SelectionTool } from "../model/Selection";
+import { SelectionOptimizerBar, SelectionOptimizerPanel } from "./SelectionOptimizer";
 import "./PKColors.css";
 import "./App.css";
 
@@ -38,6 +41,39 @@ type State = { kind: 'ready' }
 
 type Summary = { fileName: string, stats: OptimizationStats | 'disabled' | 'skipped-by-user' };
 
+type Drawn = { story: Storyline<WithAlignedGroups, WithLayerDescriptions>, fragments: DrawingFrag[] };
+
+/** State of the selection-priority optimization on the final page. */
+type SelOpt =
+  | { kind: 'running', startedAt: number, controller: AbortController }
+  | { kind: 'preview', result: SelectionOptimization, previous: Drawn, previousMaster: string }
+  | { kind: 'error', msg: string, log?: string };
+
+/** Time limit for re-optimizing a selection (it runs while the user waits on the final page). */
+const SELECTION_TIME_LIMIT = 60;
+
+/** The selected characters plus the members of the selected interactions. */
+const selectedCharacters = (sel: Selection, story: Drawn['story']) => {
+  const chars = new Set(sel.characters);
+  for (const key of sel.interactions) {
+    const { layer, topChar } = parseInteractionKey(key);
+    story.layers[layer]?.groups.find(g => g.charactersOrdered[0] === topChar)?.charactersOrdered.forEach(c => chars.add(c));
+  }
+  return [...chars];
+};
+
+/** Interactions are keyed by their topmost character, which may change when a layer is reordered. */
+const remapInteractions = (sel: Selection, story: Drawn['story']): Selection => {
+  if (sel.interactions.size === 0) { return sel; }
+  const interactions = new Set<string>();
+  for (const key of sel.interactions) {
+    const { layer, topChar } = parseInteractionKey(key);
+    const group = story.layers[layer]?.groups.find(g => g.charactersOrdered.includes(topChar));
+    if (group) { interactions.add(interactionKey(layer, group.charactersOrdered[0]!)); }
+  }
+  return { ...sel, interactions };
+};
+
 
 export const App = ({ }: Props) => {
   const [state, setState] = useState<State>({ kind: 'ready' });
@@ -51,6 +87,8 @@ export const App = ({ }: Props) => {
   const [selectionTool, setSelectionTool] = useState<SelectionTool>('box');
   const [selectionTarget, setSelectionTarget] = useState<SelectionTarget>('both');
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const [currentMaster, setCurrentMaster] = useState<string | null>(null); // the master file being shown
+  const [selOpt, setSelOpt] = useState<SelOpt | null>(null);
 
   const setOptConfig = (c: OptimizerConfig) => { setOptConfigState(c); saveOptimizerConfig(c); };
 
@@ -84,9 +122,11 @@ export const App = ({ }: Props) => {
       },
     };
     setSelection(emptySelection);
+    resetSelOpt();
     setNames(new Map([...original.characterDescriptions].map(([id, c]) => [id, c.name.trim()])));
     if (!optConfig.enabled) {
       setSummary({ fileName, stats: 'disabled' });
+      setCurrentMaster(raw);
       setState({ kind: 'processing', story: original });
       return;
     }
@@ -116,6 +156,7 @@ export const App = ({ }: Props) => {
             return;
           }
           setSummary({ fileName, stats: final.stats! });
+          setCurrentMaster(best!.master);
           setState({ kind: 'processing', story: parsed.story });
         } else if (final.status === 'error') {
           setState({
@@ -190,6 +231,7 @@ export const App = ({ }: Props) => {
       };
       setSummary({ fileName, stats });
     }
+    setCurrentMaster(c.master);
     if (laid) {
       setState({ kind: 'show', story: laid.story, fragments: laid.fragments });
     } else {
@@ -201,7 +243,53 @@ export const App = ({ }: Props) => {
   const loadAnother = () => {
     setSummary(null);
     setSelection(emptySelection);
+    resetSelOpt();
     setState({ kind: 'ready' });
+  };
+
+  function resetSelOpt() {
+    if (selOpt?.kind === 'running') { selOpt.controller.abort(); }
+    setSelOpt(null);
+  }
+
+  /** Re-optimize the layers of the selection (plus margin) with priority on the selected characters. */
+  const runSelectionOptimization = async () => {
+    if (state.kind !== 'show' || currentMaster === null || selection.span === null || selOpt?.kind === 'running') { return; }
+    const shown: Drawn = { story: state.story, fragments: state.fragments };
+    const master = currentMaster;
+    const controller = new AbortController();
+    setSelOpt({ kind: 'running', startedAt: Date.now(), controller });
+    try {
+      const r = await optimizeSelection({
+        master, characters: selectedCharacters(selection, shown.story), span: selection.span,
+        margin: optConfig.selectionMargin, weight: optConfig.selectionWeight, timeLimit: SELECTION_TIME_LIMIT,
+      }, controller.signal);
+      if (controller.signal.aborted) { return; }
+      if (r.kind === 'error') { setSelOpt({ kind: 'error', msg: r.msg, ...(r.log ? { log: r.log } : {}) }); return; }
+      const laid = await computeLayout(r.result.master);
+      if (controller.signal.aborted) { return; }
+      if (!laid) { setSelOpt({ kind: 'error', msg: "the optimized file could not be read" }); return; }
+      setSelection(s => remapInteractions(s, laid.story));
+      setSelOpt({ kind: 'preview', result: r.result, previous: shown, previousMaster: master });
+      setCurrentMaster(r.result.master);
+      setState({ kind: 'show', story: laid.story, fragments: laid.fragments });
+    } catch {
+      // cancelled
+    }
+  };
+
+  const acceptSelectionOptimization = (result: SelectionOptimization) => {
+    setSummary(s => s && typeof s.stats === 'object'
+      ? { ...s, stats: { ...s.stats, crossingsAfter: result.after.total, note: "selection re-optimized" } }
+      : s);
+    setSelOpt(null);
+  };
+
+  const revertSelectionOptimization = (previous: Drawn, previousMaster: string) => {
+    setSelection(s => remapInteractions(s, previous.story));
+    setCurrentMaster(previousMaster);
+    setState({ kind: 'show', story: previous.story, fragments: previous.fragments });
+    setSelOpt(null);
   };
 
   if (state.kind === 'ready' || state.kind === 'optimizing' || state.kind === 'optimize-error') {
@@ -220,6 +308,7 @@ export const App = ({ }: Props) => {
             onBack={() => setState({ kind: 'ready' })}
             onShowUnoptimized={() => {
               setSummary({ fileName: state.loaded.instance.fileName, stats: 'skipped-by-user' });
+              setCurrentMaster(state.loaded.raw);
               setState({ kind: 'processing', story: state.loaded.original });
             }} />
           : ""}
@@ -240,9 +329,24 @@ export const App = ({ }: Props) => {
       <SettingsComponent config={config} setConfig={setConfig} />
       <SelectionToolbar tool={selectionTool} setTool={setSelectionTool} target={selectionTarget}
         setTarget={setSelectionTarget} selection={selection} setSelection={setSelection} />
+      <SelectionOptimizerBar weight={optConfig.selectionWeight} setWeight={w => setOptConfig({ ...optConfig, selectionWeight: w })}
+        margin={optConfig.selectionMargin} setMargin={m => setOptConfig({ ...optConfig, selectionMargin: m })}
+        span={selection.span} layerTitle={l => state.story.layers[l]?.layerDescription ?? `${l}`}
+        numCharacters={selectedCharacters(selection, state.story).length}
+        busy={selOpt !== null && selOpt.kind !== 'error'} onOptimize={runSelectionOptimization} />
       <StorylineComponent fragments={state.fragments} oneDistance={config.oneDistance}
         selection={selection} onSelectionChange={setSelection} tool={selectionTool} target={selectionTarget} />
       <SelectionDetails selection={selection} story={state.story} names={names} />
+      {selOpt === null ? ""
+        : selOpt.kind === 'running'
+          ? <SelectionOptimizerPanel state={{ kind: 'running', startedAt: selOpt.startedAt, cancel: resetSelOpt }} />
+          : selOpt.kind === 'error'
+            ? <SelectionOptimizerPanel state={{ kind: 'error', msg: selOpt.msg, ...(selOpt.log ? { log: selOpt.log } : {}), dismiss: () => setSelOpt(null) }} />
+            : <SelectionOptimizerPanel state={{
+              kind: 'preview', result: selOpt.result,
+              accept: () => acceptSelectionOptimization(selOpt.result),
+              revert: () => revertSelectionOptimization(selOpt.previous, selOpt.previousMaster),
+            }} />}
     </React.Fragment>
   } else {
     return "";

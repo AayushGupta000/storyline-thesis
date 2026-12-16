@@ -21,6 +21,9 @@ export const formulations: { [_ in Formulation]: string } = {
 
 export type InitialHeuristic = 'none' | 'barycenter' | 'iterated-ilp';
 
+/** How much more a crossing of a selected character counts when optimizing a selection. */
+export type SelectionWeight = '1' | '3' | '10' | 'strict';
+
 export type OptimizerConfig = {
   enabled: boolean,
   /** show the page with Gurobi's intermediate solutions instead of only the final one */
@@ -34,6 +37,9 @@ export type OptimizerConfig = {
   variableIntervalsize: boolean,
   timeout: number,
   seed: number,
+  /** selection-priority optimization: weight of selected crossings, unlocked layers around the span */
+  selectionWeight: SelectionWeight,
+  selectionMargin: number,
 }
 
 export const defaultOptimizerConfig: OptimizerConfig = {
@@ -48,6 +54,8 @@ export const defaultOptimizerConfig: OptimizerConfig = {
   variableIntervalsize: false,
   timeout: 300,
   seed: 0,
+  selectionWeight: 'strict',
+  selectionMargin: 3,
 };
 
 const storageKey = "narrativiz-ilp.optimizer-config";

@@ -1,0 +1,82 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+.selopt-bar {
+  margin-top: 0;
+}
+
+.selopt-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 1ex;
+  color: #555;
+}
+
+.selopt-margin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.selopt-margin input {
+  width: 4em;
+  font-size: medium;
+}
+
+.selopt-span {
+  color: #333;
+  /* fixed width so a changing range never re-wraps the bar and shifts the drawing */
+  display: inline-block;
+  min-width: 16em;
+  white-space: nowrap;
+}
+
+/* floating, so showing or hiding it never moves the drawing */
+.selopt-panel {
+  position: fixed;
+  bottom: 20px;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: max-content;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1ex 2ex;
+  max-width: calc(100vw - 60px);
+  padding: 10px 16px;
+  background: white;
+  border: 1px solid #999;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  font-size: medium;
+}
+
+.selopt-panel button {
+  font-size: medium;
+  padding: 0 10px;
+  border: 1px solid #808080;
+  border-radius: 1ex;
+  background-color: white;
+  cursor: pointer;
+}
+
+.selopt-panel .selopt-accept {
+  background-color: var(--pk-dark-blue, #1f78b4);
+  border-color: var(--pk-dark-blue, #1f78b4);
+  color: white;
+}
+
+.selopt-meta {
+  color: #666;
+}
+
+.selopt-error {
+  border-color: #c0392b;
+}
+
+.selopt-error pre {
+  max-height: 200px;
+  overflow: auto;
+  font-size: small;
+}

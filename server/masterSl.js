@@ -199,15 +199,18 @@ function applySlResult(master, conv, resultText) {
   return applyLayerGroups(master, conv, parseSlResult(resultText, conv.slCode));
 }
 
-/** Same as applySlResult, for orderings that are already decoded (per .sl layer: groups of codes). */
-function applyLayerGroups(master, conv, result) {
+/**
+ * Same as applySlResult, for orderings that are already decoded (per .sl layer: groups of codes).
+ * With `onlySl`, master layers whose .sl layer is not accepted by it are left untouched.
+ */
+function applyLayerGroups(master, conv, result, onlySl = null) {
   if (result.length !== conv.numSlLayers) {
     throw new ConversionError(`solver returned ${result.length} layers, expected ${conv.numSlLayers}`);
   }
   const lines = [...master.lines];
   const optimizedLayers = master.layers.map((layer, t) => {
     const s = conv.layerToSl[t];
-    if (s === -1) return layer.groups;
+    if (s === -1 || (onlySl && !onlySl(s))) return layer.groups;
     const groups = result[s];
     if (layerKey(groups) !== layerKey(layer.groups)) {
       throw new ConversionError(`solver result for layer "${layer.head.trim()}" does not match the input groups`);
