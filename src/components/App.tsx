@@ -263,6 +263,7 @@ export const App = ({ }: Props) => {
       const r = await optimizeSelection({
         master, characters: selectedCharacters(selection, shown.story), span: selection.span,
         margin: optConfig.selectionMargin, weight: optConfig.selectionWeight, timeLimit: SELECTION_TIME_LIMIT,
+        seed: optConfig.seed,
       }, controller.signal);
       if (controller.signal.aborted) { return; }
       if (r.kind === 'error') { setSelOpt({ kind: 'error', msg: r.msg, ...(r.log ? { log: r.log } : {}) }); return; }

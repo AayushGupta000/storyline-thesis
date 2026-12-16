@@ -350,7 +350,7 @@ const removeDir = dir => {
 
 /**
  * body: { master, characters: string[], span: [first, last] (master layer indices),
- *         margin, weight: 1 | 3 | 10 | 'strict', timeLimit }
+ *         margin, weight: 1 | 3 | 10 | 'strict', timeLimit, seed }
  */
 async function optimizeSelection(body, signal) {
   const master = parseMaster(String(body.master ?? ''));
@@ -360,6 +360,7 @@ async function optimizeSelection(body, signal) {
     margin: body.margin, weight: body.weight,
   });
   const timeLimit = int(body.timeLimit, 1, 3600, 60);
+  const seed = int(body.seed, 0, 2 ** 31 - 1, 0);
   const startedAt = Date.now();
   const dir = fs.mkdtempSync(path.join(WORK_DIR, 'nvwin-'));
   let stopped = false;
@@ -367,7 +368,7 @@ async function optimizeSelection(body, signal) {
     fs.writeFileSync(path.join(dir, 'window.lp'), model.lp);
     fs.writeFileSync(path.join(dir, 'start.mst'), model.start);
     const { code, output } = await runProcess(dir, GUROBI_CL, [
-      `TimeLimit=${timeLimit}`, 'MIPGap=0', 'MIPGapAbs=0.5', 'ResultFile=window.sol', 'InputFile=start.mst',
+      `TimeLimit=${timeLimit}`, `Seed=${seed}`, 'MIPGap=0', 'MIPGapAbs=0.5', 'ResultFile=window.sol', 'InputFile=start.mst',
       toSolverPath(path.join(dir, 'window.lp')),
     ], { LD_LIBRARY_PATH: `${GUROBI_HOME}/lib` }, signal);
 

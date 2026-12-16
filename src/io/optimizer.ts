@@ -150,6 +150,8 @@ export type SelectionOptimizationRequest = {
   margin: number,
   weight: '1' | '3' | '10' | 'strict',
   timeLimit: number,
+  /** Gurobi random seed (the one chosen on the start page) */
+  seed: number,
 };
 
 /** Re-optimize a window of layers; rejects with an AbortError when `signal` fires. */
