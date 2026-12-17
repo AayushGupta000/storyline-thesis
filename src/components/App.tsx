@@ -3,12 +3,12 @@
  */
 
 import React, { useEffect, useRef, useState } from "react";
-import { align } from "../model/Align";
+import { align, AlignCriterion } from "../model/Align";
 import { Storyline, WithAlignedGroups, WithLayerDescriptions, WithRealizedGroups } from "../model/Storyline";
-import { DrawingFrag, justifyLayers } from "../model/Justify";
+import { DrawingFrag, JustifyConfig, justifyLayers } from "../model/Justify";
 import { StorylineComponent } from "./StorylineComponent";
 import { masterFilesWithSource, parseMaster, SelectFile } from "./StorylineFromFile";
-import { defaultConfig, UserConfig } from "../model/Config";
+import { alignmentLabels, defaultConfig, UserConfig } from "../model/Config";
 import { SettingsComponent } from "./SettingsComponent";
 import { printMetrics } from "../model/Metrics";
 import { MasterStoryline } from "../io/sgb";
@@ -16,7 +16,9 @@ import {
   BackendHealth, checkBackend, JobView, OptimizationStats, optimizeSelection, pollJob, SelectionOptimization, startJob, stopJob,
 } from "../io/optimizer";
 import { Candidate, ExploreSolutions, JobProgress, Laid } from "./ExploreSolutions";
-import { describeOptimizerConfig, loadOptimizerConfig, OptimizerConfig, saveOptimizerConfig } from "../model/OptimizerConfig";
+import {
+  describeOptimizerConfig, intermediateBlockHandling, loadOptimizerConfig, OptimizerConfig, saveOptimizerConfig,
+} from "../model/OptimizerConfig";
 import { OptimizerSettings } from "./OptimizerSettings";
 import { InstanceInfo, OptimizationSummary, OptimizingDialog } from "./OptimizingDialog";
 import { SelectionDetails, SelectionToolbar } from "./SelectionToolbar";
@@ -40,6 +42,9 @@ type State = { kind: 'ready' }
   };
 
 type Summary = { fileName: string, stats: OptimizationStats | 'disabled' | 'skipped-by-user' };
+
+/** The parts of the layout that differ between the intermediate solutions and the final page. */
+type LayoutMode = { alignmentMode: AlignCriterion, blockHandling: JustifyConfig["blockHandling"] };
 
 type Drawn = { story: Storyline<WithAlignedGroups, WithLayerDescriptions>, fragments: DrawingFrag[] };
 
@@ -123,6 +128,8 @@ export const App = ({ }: Props) => {
     };
     setSelection(emptySelection);
     resetSelOpt();
+    // the final page starts with the alignment chosen on the start page (and can change it there)
+    setConfig(c => ({ ...c, alignmentMode: optConfig.intermediateAlignment }));
     setNames(new Map([...original.characterDescriptions].map(([id, c]) => [id, c.name.trim()])));
     if (!optConfig.enabled) {
       setSummary({ fileName, stats: 'disabled' });
@@ -201,16 +208,25 @@ export const App = ({ }: Props) => {
     setState({ kind: 'ready' });
   };
 
-  const computeLayout = async (master: string): Promise<Laid | null> => {
+  /** The final page's layout mode. */
+  const finalMode = (): LayoutMode => ({ alignmentMode: config.alignmentMode, blockHandling: config.blockHandling });
+
+  /** How the intermediate solutions are drawn: the start page's alignment, no block LP without wiggle minimization. */
+  const intermediateMode = (options: OptimizerConfig): LayoutMode => ({
+    alignmentMode: options.intermediateAlignment,
+    blockHandling: intermediateBlockHandling(options, config.blockHandling),
+  });
+
+  const computeLayout = async (master: string, mode: LayoutMode = finalMode()): Promise<Laid | null> => {
     const parsed = parseMaster(master);
     if (parsed.kind === 'error') { return null; }
-    const aligned = await align(parsed.story, config.alignmentMode, config.gapRatio, config.alignContinuedMeetings);
-    const fragments = await justifyLayers(aligned!, { blockHandling: config.blockHandling, layerStyle: config.layerWidth });
+    const aligned = await align(parsed.story, mode.alignmentMode, config.gapRatio, config.alignContinuedMeetings);
+    const fragments = await justifyLayers(aligned!, { blockHandling: mode.blockHandling, layerStyle: config.layerWidth });
     return { story: aligned!, fragments };
   };
 
   /** Continue from the intermediate-solutions page with the chosen candidate. */
-  const continueWith = (loaded: Loaded, c: Candidate, laid: Laid | null) => {
+  const continueWith = (loaded: Loaded, options: OptimizerConfig, c: Candidate, laid: Laid | null) => {
     if (!job) { return; }
     if (job.status === 'running') { stopJob(job.id); }
     loadTokenRef.current = null;
@@ -232,7 +248,9 @@ export const App = ({ }: Props) => {
       setSummary({ fileName, stats });
     }
     setCurrentMaster(c.master);
-    if (laid) {
+    // the drawing from the browsing page can only be reused if it was laid out like the final page would
+    const inter = intermediateMode(options), fin = finalMode();
+    if (laid && inter.alignmentMode === fin.alignmentMode && inter.blockHandling === fin.blockHandling) {
       setState({ kind: 'show', story: laid.story, fragments: laid.fragments });
     } else {
       const parsed = parseMaster(c.master);
@@ -318,11 +336,15 @@ export const App = ({ }: Props) => {
     if (!job) {
       return <p {...{ className: "explore-hint" }} style={{ margin: "1ex" }}>starting the solver…</p>;
     }
-    const loaded = state.loaded;
+    const { loaded, options } = state;
+    const mode = intermediateMode(options);
     return <ExploreSolutions instance={loaded.instance} job={job} inputMaster={loaded.raw}
-      layout={computeLayout} oneDistance={config.oneDistance}
+      layout={master => computeLayout(master, mode)} oneDistance={config.oneDistance}
+      drawing={mode.alignmentMode === 'strict-center'
+        ? "drawn centered, without wiggle minimization"
+        : `drawn with ${alignmentLabels[mode.alignmentMode]} alignment`}
       onStop={() => stopJob(job.id)} onBack={cancel}
-      onContinue={(c, laid) => continueWith(loaded, c, laid)} />;
+      onContinue={(c, laid) => continueWith(loaded, options, c, laid)} />;
   } if (state.kind === 'show') {
     printMetrics(state.story, state.fragments);
     return <React.Fragment>

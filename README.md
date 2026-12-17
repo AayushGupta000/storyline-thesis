@@ -42,6 +42,10 @@ NarratiViz ILP
 > `.master` file (same rule as `storylines::getResult`).  With "browse while solving"
 > on, a page with a slider over all solutions (input order first) appears after
 > loading; you can stop the solver at any time and continue with any solution.
+> The start page's "wiggle minimization" choice sets how these solutions are drawn
+> (default *center*: no wiggle optimization and no block LP, so browsing stays fast)
+> and the alignment the final page starts with; the chosen solution is laid out again
+> with the final page's settings, which can be changed there as usual.
 > Crossing counts shown are recounted from the orderings: for some heuristic
 > incumbents Gurobi's objective overstates the true count by one or two.
 >

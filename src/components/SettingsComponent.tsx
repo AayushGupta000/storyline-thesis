@@ -4,7 +4,7 @@
 
 import "./SettingsComponent.css"
 import React from "react"
-import { UserConfig } from "../model/Config"
+import { alignmentLabels, UserConfig } from "../model/Config"
 import { cls } from "../model/Utils"
 import { BinarySelect, IntegerInput, SelectButton } from "./InputWidgets"
 import { AlignCriterion } from "../model/Align"
@@ -22,7 +22,7 @@ export const SettingsComponent = ({ config, setConfig }: Props) => {
   return <div {...cls("settings-container")}>
     <div {...cls("settings-label")}>alignment</div>
     <SelectButton<AlignCriterion> value={config.alignmentMode}
-      labels={{ "strict-center": "center", "sum-of-heights": "wiggle-height", "least-squares": "square-height", "wiggle-count": "wiggle-count" }}
+      labels={alignmentLabels}
       setValue={mode => commit(c => c.alignmentMode = mode)} />
 
     <div {...cls("settings-label")}>block handling</div>

@@ -38,6 +38,8 @@ type Props = {
   inputMaster: string,
   layout: (master: string) => Promise<Laid | null>,
   oneDistance: number,
+  /** how the intermediate solutions are drawn, e.g. "drawn centered, without wiggle minimization" */
+  drawing: string,
   onStop: () => void,
   onContinue: (c: Candidate, laid: Laid | null) => void,
   onBack: () => void,
@@ -46,7 +48,7 @@ type Props = {
 export const isOptimal = (job: JobProgress) =>
   job.status === 'done' && !job.stats?.timedOut && job.stats?.gap != null && job.stats.gap < 1e-4;
 
-export const ExploreSolutions = ({ instance, job, inputMaster, layout, oneDistance, onStop, onContinue, onBack }: Props) => {
+export const ExploreSolutions = ({ instance, job, inputMaster, layout, oneDistance, drawing, onStop, onContinue, onBack }: Props) => {
   const candidates: Candidate[] = [
     { position: 0, solution: null, crossings: job.crossingsBefore, master: inputMaster },
     ...job.solutions.map((s, i) => ({ position: i + 1, solution: s, crossings: s.crossings, master: s.master })),
@@ -118,7 +120,7 @@ export const ExploreSolutions = ({ instance, job, inputMaster, layout, oneDistan
 
   return <div {...cls("explore")}>
     <div {...cls("explore-header")}>
-      <span><strong>{instance.fileName}</strong> · {instance.numCharacters} characters, {instance.numLayers} layers · {job.formulation}</span>
+      <span><strong>{instance.fileName}</strong> · {instance.numCharacters} characters, {instance.numLayers} layers · {job.formulation} · {drawing}</span>
       {status}
     </div>
 

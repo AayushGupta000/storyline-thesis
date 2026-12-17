@@ -5,6 +5,8 @@ import { cls } from "../model/Utils";
 import { BinarySelect, IntegerInput, SelectButton } from "./InputWidgets";
 import { Formulation, formulations, InitialHeuristic, OptimizerConfig } from "../model/OptimizerConfig";
 import { BackendHealth } from "../io/optimizer";
+import { AlignCriterion } from "../model/Align";
+import { alignmentLabels } from "../model/Config";
 import "./SettingsComponent.css";
 import "./OptimizerSettings.css";
 
@@ -43,6 +45,18 @@ export const OptimizerSettings = ({ config, setConfig, health }: Props) => {
         options={{ left: ["false", "final only"], right: ["true", "browse while solving"] }}
         classNames={[{ "opt-disabled": off }]}
         toggle={() => commit(c => c.showIntermediate = !c.showIntermediate)} />
+
+      <div {...cls("settings-label")}>wiggle minimization</div>
+      <div {...cls("opt-stack")}>
+        <SelectButton<AlignCriterion> value={config.intermediateAlignment} labels={alignmentLabels}
+          setValue={a => commit(c => c.intermediateAlignment = a)} />
+        <span {...cls("opt-note")}>
+          {config.enabled && config.showIntermediate ? "for intermediate solutions; " : ""}
+          the final drawing starts with it and can be changed there
+          {config.intermediateAlignment === 'strict-center' && config.enabled && config.showIntermediate
+            ? " · center skips the wiggle optimization while browsing" : ""}
+        </span>
+      </div>
 
       <div {...cls("settings-label", { "opt-disabled": off })}>formulation</div>
       <select {...cls("opt-select", { "opt-disabled": off })} value={config.formulation} disabled={off}

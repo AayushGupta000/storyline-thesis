@@ -22,3 +22,11 @@ export const defaultConfig: UserConfig = {
   gapRatio: 1.0,
   alignContinuedMeetings: false,
 }
+
+/** Labels of the alignment modes; "center" does no wiggle minimization (no solver involved). */
+export const alignmentLabels: { [_ in AlignCriterion]: string } = {
+  "strict-center": "center",
+  "sum-of-heights": "wiggle-height",
+  "least-squares": "square-height",
+  "wiggle-count": "wiggle-count",
+}
