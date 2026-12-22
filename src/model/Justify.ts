@@ -9,7 +9,7 @@ import { blocks2SLine } from "../components/DrawingUtils";
 import { justifyLayers as justifyLP } from "./JustifyLP";
 
 const minRadius = 1;
-const meetingWidth = 0.5;
+export const meetingWidth = 0.5;
 const minLayerWidth = 0.8;
 const eps = 1e-6;
 
@@ -150,6 +150,7 @@ const mkFragsUniform = (story: Storyline<WithAlignedGroups>, layers: Stage2A[][]
       char: { id: ci.char, inMeeting: ci.inMeeting },
       pos: { x: (i + 1) * width - meetingWidth, y: ci.y },
       dx: meetingWidth,
+      layer: i,
     }),
     "char-line": cl => ({
       kind: "char-line",
@@ -157,6 +158,7 @@ const mkFragsUniform = (story: Storyline<WithAlignedGroups>, layers: Stage2A[][]
       pos: { x: i * width, y: cl.y },
       sLine: blocks2SLine(width - meetingWidth, cl.dy, cl.bs, cl.offset),
       dx: width,
+      layer: i,
     }),
   }))),
   ...story.layers.flatMap((layer, i) => layer.groups.filter(g => g.kind === 'active').map(g => ({
@@ -181,6 +183,7 @@ const mkFragsCondensed = (story: Storyline<WithAlignedGroups>, layers: Stage2A[]
         char: { id: ci.char, inMeeting: ci.inMeeting },
         pos: { x: x + width - meetingWidth, y: ci.y },
         dx: meetingWidth,
+        layer: i,
       }),
       "char-line": cl => ({
         kind: "char-line",
@@ -188,6 +191,7 @@ const mkFragsCondensed = (story: Storyline<WithAlignedGroups>, layers: Stage2A[]
         pos: { x, y: cl.y },
         sLine: blocks2SLine(width - meetingWidth, cl.dy, cl.bs, cl.offset),
         dx: width,
+        layer: i,
       }),
     })));
     result.push(...sl!.groups.filter(g => g.kind === 'active').map(g => ({
@@ -227,7 +231,7 @@ export type Pos = { x: number, y: number };
 export type CharState = { id: string, inMeeting: boolean }
 export type SLine = { dx: number, dy: number, r1: number, r2: number }
 
-export type DrawingFrag = { kind: 'char-init', char: CharState, pos: Pos, dx: number }
-  | { kind: 'char-line', char: CharState, pos: Pos, sLine: SLine, dx: number }
+export type DrawingFrag = { kind: 'char-init', char: CharState, pos: Pos, dx: number, layer: number }
+  | { kind: 'char-line', char: CharState, pos: Pos, sLine: SLine, dx: number, layer: number }
   | { kind: 'meeting', pos: Pos, dx: number, dy: number, layer: number, topChar: string }
 

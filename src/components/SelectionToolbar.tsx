@@ -13,11 +13,12 @@ type Props = {
   selection: Selection, setSelection: (s: Selection) => void,
   story: Storyline<WithAlignedGroups, WithLayerDescriptions>,
   names: ReadonlyMap<string, string>,
+  layersMoved: boolean, onResetLayers: () => void,
 };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-export const SelectionToolbar = ({ tool, setTool, target, setTarget, selection, setSelection }:
+export const SelectionToolbar = ({ tool, setTool, target, setTarget, selection, setSelection, layersMoved, onResetLayers }:
   Omit<Props, 'story' | 'names'>) =>
   <div {...cls("selection-toolbar")}>
     <span {...cls("selection-toolbar-label")}>select</span>
@@ -29,6 +30,7 @@ export const SelectionToolbar = ({ tool, setTool, target, setTarget, selection, 
         : `${plural(selection.characters.size, "character")}, ${plural(selection.interactions.size, "interaction")} selected`}
     </span>
     <button disabled={isEmptySelection(selection)} onClick={() => setSelection(emptySelection)}>clear</button>
+    <button disabled={!layersMoved} onClick={onResetLayers} title="undo moving layers by their gray lines">reset layers</button>
     {tool !== 'off'
       ? <span {...cls("selection-hint")}>drag on the drawing · shift adds · alt/ctrl removes · esc clears</span> : ""}
   </div>;

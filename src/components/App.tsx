@@ -20,6 +20,7 @@ import { Candidate, SolutionBrowser, View } from "./SolutionBrowser";
 import { SelectionDetails, SelectionToolbar } from "./SelectionToolbar";
 import { emptySelection, interactionKey, parseInteractionKey, Selection, SelectionTarget, SelectionTool } from "../model/Selection";
 import { SelectionBrowser, selectionCandidates, SelectionOptimizerBar, SelectionRun } from "./SelectionOptimizer";
+import { LayerShifts, noShifts } from "../model/LayerPlacement";
 import { useLayout } from "./useLayout";
 import { cls } from "../model/Utils";
 import "./PKColors.css";
@@ -78,6 +79,8 @@ export const App = () => {
   const [view, setView] = useState<View>(following);
   const loadToken = useRef<object | null>(null); // identifies the current load; anything older is ignored
 
+  const [layerShifts, setLayerShifts] = useState<LayerShifts>(noShifts); // layers moved by hand
+
   const [rawSelection, setSelection] = useState<Selection>(emptySelection);
   const [selectionTool, setSelectionTool] = useState<SelectionTool>('box');
   const [selectionTarget, setSelectionTarget] = useState<SelectionTarget>('both');
@@ -132,6 +135,7 @@ export const App = () => {
     });
     setConfig(c => ({ ...c, alignmentMode: optConfig.initialAlignment }));
     setSelection(emptySelection);
+    setLayerShifts(noShifts);
     setAccepted([]);
     setView(following);
     if (!optConfig.enabled) { setRun({ kind: 'disabled' }); return; }
@@ -217,13 +221,13 @@ export const App = () => {
 
   const selectPosition = (p: number) => setView({ position: p, follow: false });
 
-  /** Do not replace the drawing while the user is selecting something in it. */
+  /** Do not replace the drawing while the user is selecting or moving something in it. */
   const pauseFollowing = useRef(() => { });
   pauseFollowing.current = () => {
     if (runningJob && view.follow) { setView({ position, follow: false }); }
     if (selRun?.view.follow) { setSelRun({ ...selRun, view: { position: selPosition, follow: false } }); }
   };
-  const onSelectStart = useCallback(() => pauseFollowing.current(), []);
+  const onDragStart = useCallback(() => pauseFollowing.current(), []);
 
   if (loaded === null || current === null) {
     return <React.Fragment>
@@ -261,7 +265,8 @@ export const App = () => {
         : ""}
 
     <SelectionToolbar tool={selectionTool} setTool={setSelectionTool} target={selectionTarget}
-      setTarget={setSelectionTarget} selection={selection} setSelection={setSelection} />
+      setTarget={setSelectionTarget} selection={selection} setSelection={setSelection}
+      layersMoved={layerShifts.size > 0} onResetLayers={() => setLayerShifts(noShifts)} />
     <SelectionOptimizerBar weight={optConfig.selectionWeight} setWeight={w => setOptConfig({ ...optConfig, selectionWeight: w })}
       margin={optConfig.selectionMargin} setMargin={m => setOptConfig({ ...optConfig, selectionMargin: m })}
       span={selection.span} layerTitle={l => laid?.story.layers[l]?.layerDescription ?? `${l}`}
@@ -273,7 +278,8 @@ export const App = () => {
     <div {...cls("drawing", { "drawing-outdated": layout.computing || layout.error !== null })}>
       {layout.computing ? <span {...cls("drawing-label")}><FontAwesomeIcon icon={faSpinner} spin /> computing layout…</span> : ""}
       {laid ? <StorylineComponent fragments={laid.fragments} oneDistance={config.oneDistance} selection={selection}
-        onSelectionChange={setSelection} tool={selectionTool} target={selectionTarget} onSelectStart={onSelectStart} /> : ""}
+        onSelectionChange={setSelection} tool={selectionTool} target={selectionTarget} onDragStart={onDragStart}
+        layerShifts={layerShifts} onLayerShiftsChange={setLayerShifts} /> : ""}
     </div>
     {laid ? <SelectionDetails selection={selection} story={laid.story} names={loaded.names} /> : ""}
   </React.Fragment>;

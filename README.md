@@ -6,8 +6,9 @@ NarratiViz ILP
 
 > This is a copy of NarratiViz extended with **exact crossing minimization**: every
 > `.master` file is first reordered with the Gurobi ILP solver from
-> `../revisiting_ilps_code` (`storyline_sl`) and only then passed to the wiggle
-> optimization and drawn.  The original app lives in `../narrativiz`.
+> `revisiting_ilps_code` (`storyline_sl`) and only then passed to the wiggle
+> optimization and drawn.  `server/bin/storyline_sl` is a compiled copy of that solver;
+> its source code is not part of this folder.
 >
 > **Run it**
 >
@@ -20,7 +21,7 @@ NarratiViz ILP
 > `/api/optimize` endpoint.  On Windows it runs the Linux solver binary through WSL
 > (Gurobi and its license must be set up inside WSL); on Linux it runs it directly.
 > Environment variables: `PORT` (default 8771), `SOLVER_PATH` (default
-> `../revisiting_ilps_code/Source Code/build/storyline_sl`), `WSL_DISTRO`,
+> `server/bin/storyline_sl`), `WSL_DISTRO`,
 > `WORK_DIR` (default OS temp dir), `KEEP_TMP=1` (keep the solver's working files),
 > `GUROBI_HOME` (default `/opt/gurobi1303/linux64`, used for `gurobi_cl`, see below).
 >

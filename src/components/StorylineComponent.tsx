@@ -9,6 +9,7 @@ import {
   regionBBox, Sampled, Selection, SelectionCombine, SelectionTarget, SelectionTool, shapeHit,
 } from "../model/Selection";
 import "./Selection.css";
+import { LayerShifts, noShifts, PlacedLayer, placeLayers } from "../model/LayerPlacement";
 import { corners, DrawingFrag, JustifyConfig, justifyLayers, Pos, SLine } from "../model/Justify";
 import { Storyline, WithAlignedGroups, WithLayerDescriptions } from "../model/Storyline";
 import { scaleSLine, sLine2svg } from "./DrawingUtils";
@@ -41,19 +42,37 @@ type Props = {
   onSelectionChange?: (s: Selection) => void,
   tool?: SelectionTool,
   target?: SelectionTarget,
-  /** the user started drawing a region */
-  onSelectStart?: () => void,
+  /** the user started drawing a region or moving a layer */
+  onDragStart?: () => void,
+  layerShifts?: LayerShifts,
+  /** layers can be moved only if this is given */
+  onLayerShiftsChange?: (s: LayerShifts) => void,
 };
 
 type Drag = { region: Region, base: Selection, combine: SelectionCombine, startClient: Pt, moved: boolean };
 
+/** A layer being moved: `grabX` is where it was grabbed (in SVG user units), `shift` its shift at that time. */
+type LayerDrag = { layer: number, grabX: number, shift: number, startClientX: number, moved: boolean };
+
+/** Space around the drawing; at the top and bottom the layer handles stick out into it. */
+const padX = 10, padY = 20;
+
 const StorylineDrawing = ({
-  fragments, oneDistance, selection = emptySelection, onSelectionChange, tool = 'off', target = 'both', onSelectStart,
+  fragments: layoutFragments, oneDistance, selection = emptySelection, onSelectionChange, tool = 'off', target = 'both',
+  onDragStart, layerShifts = noShifts, onLayerShiftsChange,
 }: Props) => {
+  const layerDragRef = useRef<LayerDrag | null>(null);
+  // while a layer is being moved: the shifts so far, and the width of the drawing before
+  const [layerDraft, setLayerDraft] = useState<{ layer: number, shifts: LayerShifts, minWidth: number } | null>(null);
+  const shifts = layerDraft?.shifts ?? layerShifts;
+  const { fragments, layers } = useMemo(() => placeLayers(layoutFragments, shifts), [layoutFragments, shifts]);
   // console.log(JSON.stringify(story));
   // const justified = justifyLayers(story, { layerStyle, blockHandling });
   // console.log(`number of meeting frags: ${justified.filter(j => j.kind === 'meeting').length}`)
-  const [x, y, w, h] = bbox(fragments.flatMap(corners), oneDistance);
+  const [xDrawn, y, wDrawn, h] = bbox(fragments.flatMap(corners), oneDistance);
+  // moving layers must not move the origin, and the drawing does not shrink (and scroll) under the pointer
+  const [x] = bbox(layoutFragments.flatMap(corners), oneDistance);
+  const w = Math.max(xDrawn + wDrawn - x, layerDraft?.minWidth ?? 0);
   const svgRef = useRef<SVGSVGElement>(null);
   const samplesRef = useRef<{ chars: Sampled[], meetings: Sampled[] } | null>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -65,9 +84,10 @@ const StorylineDrawing = ({
   useEffect(() => { samplesRef.current = null; }, [fragments, oneDistance]);
 
   useEffect(() => {
-    if (!active) { return; }
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key !== 'Escape') { return; }
+      if (layerDragRef.current) { layerDragRef.current = null; setLayerDraft(null); return; }
+      if (!active) { return; }
       if (dragRef.current) { onSelectionChange(dragRef.current.base); dragRef.current = null; setDragRegion(null); }
       else { onSelectionChange(emptySelection); }
     };
@@ -110,7 +130,7 @@ const StorylineDrawing = ({
     if (!drag) { return; }
     const p = toSvg(ev);
     if (!drag.moved && Math.hypot(ev.clientX - drag.startClient[0], ev.clientY - drag.startClient[1]) < 4) { return; }
-    if (!drag.moved) { onSelectStart?.(); }
+    if (!drag.moved) { onDragStart?.(); }
     drag.moved = true;
     if (drag.region.kind === 'box') {
       drag.region = { kind: 'box', a: drag.region.a, b: p };
@@ -133,11 +153,52 @@ const StorylineDrawing = ({
     if (!drag.moved && drag.combine === 'replace') { onSelectionChange!(emptySelection); }
   };
 
+  const onLayerDown = (ev: React.PointerEvent, { layer, shift }: PlacedLayer) => {
+    if (ev.button !== 0) { return; }
+    ev.preventDefault();
+    ev.stopPropagation(); // do not select
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+    layerDragRef.current = { layer, shift, grabX: toSvg(ev)[0], startClientX: ev.clientX, moved: false };
+  };
+
+  const onLayerMove = (ev: React.PointerEvent) => {
+    const drag = layerDragRef.current;
+    if (!drag) { return; }
+    if (!drag.moved) {
+      if (Math.abs(ev.clientX - drag.startClientX) < 3) { return; }
+      drag.moved = true;
+      onDragStart?.();
+    }
+    const shift = drag.shift + (toSvg(ev)[0] - drag.grabX) / oneDistance;
+    setLayerDraft(d => ({ layer: drag.layer, shifts: new Map(layerShifts).set(drag.layer, shift), minWidth: d?.minWidth ?? w }));
+  };
+
+  const onLayerUp = () => {
+    const drag = layerDragRef.current;
+    layerDragRef.current = null;
+    if (!drag?.moved || !layerDraft) { return; }
+    // Only the dragged layer is remembered (where it ended up, not where the pointer was):
+    // the layers it pushed return to their places when it is moved back.
+    const shift = layers.find(l => l.layer === drag.layer)?.shift ?? 0;
+    const result = new Map(layerShifts);
+    if (Math.abs(shift) < 1e-6) { result.delete(drag.layer); } else { result.set(drag.layer, shift); }
+    setLayerDraft(null);
+    onLayerShiftsChange!(result);
+  };
+
+  const [top, height] = [y - padY, h + 2 * padY];
   return <div className="storyline-container">
-    <svg ref={svgRef} viewBox={`${x - 10} ${y - 10} ${w + 20} ${h + 20}`} width={w + 30}
+    <svg ref={svgRef} viewBox={`${x - padX} ${top} ${w + 2 * padX} ${height}`} width={w + 30}
       {...cls({ "storyline-selecting": active })}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
-      {selection.span && !isEmptySelection(selection) ? drawSpan(extents, selection.span, y - 10, h + 20) : ""}
+      {selection.span && !isEmptySelection(selection) ? drawSpan(extents, selection.span, top, height) : ""}
+      {onLayerShiftsChange ? layers.map(l =>
+        <g key={l.layer} data-layer={l.layer} {...cls("layer-handle", { "layer-handle-dragged": layerDraft?.layer === l.layer })}
+          onPointerDown={ev => onLayerDown(ev, l)} onPointerMove={onLayerMove} onPointerUp={onLayerUp} onPointerCancel={onLayerUp}>
+          <title>drag to move this layer</title>
+          <line {...cls("layer-handle-line")} x1={l.x * oneDistance} x2={l.x * oneDistance} y1={top} y2={top + height} />
+          <line {...cls("layer-handle-grip")} x1={l.x * oneDistance} x2={l.x * oneDistance} y1={top} y2={top + height} />
+        </g>) : ""}
       {drawFrags(oneDistance, fragments, selection)}
       {dragRegion ? drawRegion(dragRegion) : ""}
     </svg>

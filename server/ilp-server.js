@@ -15,7 +15,7 @@
 //
 // Environment variables:
 //   PORT          port to listen on (default 8771)
-//   SOLVER_PATH   path to storyline_sl (default ../../revisiting_ilps_code/Source Code/build/storyline_sl)
+//   SOLVER_PATH   path to storyline_sl (default bin/storyline_sl next to this file)
 //   WSL_DISTRO    WSL distribution to use (default: WSL's default distribution)
 //   WORK_DIR      where per-job working directories are created (default: OS temp dir)
 //   KEEP_TMP=1    keep the per-job working directories for debugging
@@ -36,7 +36,7 @@ const { buildWindowModel, decodeWindowSol, windowStats, applyWindow } = require(
 const PORT = parseInt(process.env.PORT || '8771', 10);
 const BUILD_DIR = path.resolve(__dirname, '..', 'build');
 const SOLVER_PATH = process.env.SOLVER_PATH ||
-  path.resolve(__dirname, '..', '..', 'revisiting_ilps_code', 'Source Code', 'build', 'storyline_sl');
+  path.resolve(__dirname, 'bin', 'storyline_sl');
 const WORK_DIR = process.env.WORK_DIR || os.tmpdir();
 const USE_WSL = process.platform === 'win32';
 const WSL_PREFIX = process.env.WSL_DISTRO ? ['-d', process.env.WSL_DISTRO] : [];

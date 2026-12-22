@@ -252,6 +252,7 @@ const mkLayerFrags = (
           char: { id: char, inMeeting: group.kind === 'active' },
           pos: { x: x + dx, y: item.yr! },
           dx: meetingWidth,
+          layer: layerId,
         });
       } else {
         result.push({
@@ -260,6 +261,7 @@ const mkLayerFrags = (
           pos: { x, y: item.yl },
           sLine: sLine ? sLine : { dx, dy: 0, r1: 0, r2: 0 },
           dx: dx + meetingWidth,
+          layer: layerId,
         });
       }
     });

@@ -87,3 +87,25 @@
   stroke: none;
   pointer-events: none;
 }
+
+/* vertical lines behind the layers, for moving them */
+.layer-handle {
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.layer-handle-line {
+  stroke: #dddddd;
+  stroke-width: 2;
+}
+
+.layer-handle:hover .layer-handle-line,
+.layer-handle-dragged .layer-handle-line {
+  stroke: var(--pk-dark-gray);
+}
+
+/* invisible, easier to grab than the line itself */
+.layer-handle-grip {
+  stroke: transparent;
+  stroke-width: 8;
+}
