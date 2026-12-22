@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import P from "parsimmon";
+import P, { formatError } from "parsimmon";
 import { Storyline, WithCharacterDescriptions, WithGroupDescriptions, WithLayerDescriptions, WithRealizedGroups } from "../model/Storyline";
 
 /// parse SGB (Stanford GraphBase) or master files
@@ -111,3 +111,13 @@ export const master2storyline = (f: SgbFile<'master'>): MasterStoryline => ({
     layerDescription: l.title,
   })),
 });
+
+export const parseMaster = (raw: string) => {
+  const parsed = sgbFile('loose', 'master').parse(raw);
+  if (!parsed.status) {
+    return { kind: 'error' as const, msg: `Could not parse master file: ${formatError(raw, parsed)}` };
+  }
+  const story = master2storyline(parsed.value);
+  console.log(story);
+  return { kind: 'pass' as const, story };
+}

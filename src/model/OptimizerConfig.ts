@@ -6,7 +6,6 @@
 
 import { AlignCriterion } from "./Align";
 import { alignmentLabels } from "./Config";
-import { JustifyConfig } from "./Justify";
 
 export type Formulation =
   'STANDARD' | 'CALLBACK' | 'LAZY' | 'QUADRATIC' | 'QUADRATICLAZY' |
@@ -31,13 +30,8 @@ export type SelectionWeight = '1' | '3' | '10' | 'strict';
 
 export type OptimizerConfig = {
   enabled: boolean,
-  /** show the page with Gurobi's intermediate solutions instead of only the final one */
-  showIntermediate: boolean,
-  /**
-   * alignment (wiggle minimization) used to draw the intermediate solutions, and the alignment the
-   * final page starts with; 'strict-center' skips the wiggle optimization for the intermediate ones
-   */
-  intermediateAlignment: AlignCriterion,
+  /** alignment (wiggle minimization) that a newly loaded storyline is drawn with at first */
+  initialAlignment: AlignCriterion,
   formulation: Formulation,
   removeSymmetries: boolean,
   rounding: boolean,
@@ -54,8 +48,7 @@ export type OptimizerConfig = {
 
 export const defaultOptimizerConfig: OptimizerConfig = {
   enabled: true,
-  showIntermediate: true,
-  intermediateAlignment: 'strict-center',
+  initialAlignment: 'strict-center',
   formulation: 'EXPERIMENTALLAZY',
   removeSymmetries: true,
   rounding: true,
@@ -74,10 +67,12 @@ const storageKey = "narrativiz-ilp.optimizer-config";
 export const loadOptimizerConfig = (): OptimizerConfig => {
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
-    const merged = { ...defaultOptimizerConfig, ...stored };
+    // initialAlignment used to be called intermediateAlignment; showIntermediate does not exist any more
+    const { intermediateAlignment, showIntermediate: _0, ...current } = stored;
+    const merged = { ...defaultOptimizerConfig, ...(intermediateAlignment ? { initialAlignment: intermediateAlignment } : {}), ...current };
     if (!(merged.formulation in formulations)) { merged.formulation = defaultOptimizerConfig.formulation; }
-    if (!(merged.intermediateAlignment in alignmentLabels)) {
-      merged.intermediateAlignment = defaultOptimizerConfig.intermediateAlignment;
+    if (!(merged.initialAlignment in alignmentLabels)) {
+      merged.initialAlignment = defaultOptimizerConfig.initialAlignment;
     }
     return merged;
   } catch {
@@ -97,10 +92,3 @@ export const describeOptimizerConfig = (c: OptimizerConfig) => [
   ...(c.heuristic === 'barycenter' ? ["barycenter start"] : []),
   ...(c.heuristic === 'iterated-ilp' ? ["iterated-ILP start"] : []),
 ].join(" · ");
-
-/**
- * Block handling for drawing intermediate solutions: without wiggle minimization ('strict-center')
- * the per-layer LP is skipped too, so that browsing stays fast.
- */
-export const intermediateBlockHandling = (c: OptimizerConfig, finalBlockHandling: JustifyConfig["blockHandling"]) =>
-  c.intermediateAlignment === 'strict-center' ? 'continuous' as const : finalBlockHandling;

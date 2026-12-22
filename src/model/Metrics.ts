@@ -3,7 +3,7 @@
  */
 
 import _ from "lodash";
-import { Storyline, WithAlignedGroups } from "./Storyline";
+import { Storyline, WithAlignedGroups, WithRealizedGroups } from "./Storyline";
 import { pushMMap, windows2 } from "./Utils";
 import { corners, DrawingFrag } from "./Justify";
 
@@ -16,6 +16,17 @@ export const printMetrics = (story: Storyline<WithAlignedGroups>, frags: Drawing
   const lines = toCharLines(story);
   const allMetrics = { ...baseMetrics(story), ...metrics(lines), ...drawingMetrics(frags) };
   console.log(allMetrics);
+}
+
+/** Crossings between consecutive layers, counted over the characters present in both (same as server/masterSl.js). */
+export const countCrossings = (story: Storyline<WithRealizedGroups>) => {
+  let total = 0;
+  for (const [a, b] of windows2(story.layers.map(l => l.groups.flatMap(g => g.charactersOrdered)))) {
+    const posB = new Map(b.map((c, i) => [c, i]));
+    const common = a.flatMap(c => posB.get(c) ?? []);
+    common.forEach((p, i) => { for (let j = i + 1; j < common.length; j++) { if (p > common[j]!) { total++; } } });
+  }
+  return total;
 }
 
 const baseMetrics = (story: Storyline<WithAlignedGroups>) => {

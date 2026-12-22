@@ -235,10 +235,13 @@ function decodeWindowSol(text, model) {
 /** Crossing statistics of a master's layers for a window model (master-level layer indices). */
 function windowStats(layers, model) {
   const [s0, s1] = model.window.masterSpan;
+  const [m0, m1] = [model.conv.layerToSl.indexOf(model.window.free[0]), model.conv.layerToSl.lastIndexOf(model.window.free[1])];
   const sel = model.selected;
   return {
     total: countCrossings(layers),
     selected: countCrossingsIn(layers, s0, s1, (a, b) => sel.has(a) || sel.has(b)),
+    // every transition with at least one layer inside the window; all others are constant
+    local: countCrossingsIn(layers, m0 - 1, m1 + 1, () => true),
   };
 }
 

@@ -41,12 +41,14 @@ type Props = {
   onSelectionChange?: (s: Selection) => void,
   tool?: SelectionTool,
   target?: SelectionTarget,
+  /** the user started drawing a region */
+  onSelectStart?: () => void,
 };
 
 type Drag = { region: Region, base: Selection, combine: SelectionCombine, startClient: Pt, moved: boolean };
 
-export const StorylineComponent = ({
-  fragments, oneDistance, selection = emptySelection, onSelectionChange, tool = 'off', target = 'both',
+const StorylineDrawing = ({
+  fragments, oneDistance, selection = emptySelection, onSelectionChange, tool = 'off', target = 'both', onSelectStart,
 }: Props) => {
   // console.log(JSON.stringify(story));
   // const justified = justifyLayers(story, { layerStyle, blockHandling });
@@ -108,6 +110,7 @@ export const StorylineComponent = ({
     if (!drag) { return; }
     const p = toSvg(ev);
     if (!drag.moved && Math.hypot(ev.clientX - drag.startClient[0], ev.clientY - drag.startClient[1]) < 4) { return; }
+    if (!drag.moved) { onSelectStart?.(); }
     drag.moved = true;
     if (drag.region.kind === 'box') {
       drag.region = { kind: 'box', a: drag.region.a, b: p };
@@ -140,6 +143,9 @@ export const StorylineComponent = ({
     </svg>
   </div>;
 }
+
+/** Memoized: the page re-renders several times per second while a solver is running. */
+export const StorylineComponent = React.memo(StorylineDrawing);
 
 /** Horizontal extent of every layer, from its meeting shapes (scaled to SVG user units). */
 const layerExtents = (frags: DrawingFrag[], s: number): LayerExtent[] => {

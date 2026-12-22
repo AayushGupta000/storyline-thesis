@@ -1,33 +1,36 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Controls for the selection-priority optimization: re-solve the crossing ILP on the layers of the
- * selection (plus a margin), keeping the rest of the drawing fixed, and accept or revert the result.
+ * selection (plus a margin), keeping the rest of the drawing fixed, browse the improvements found
+ * on the way, and use or discard them.
  */
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faSpinner } from "@fortawesome/free-solid-svg-icons";
 import { cls } from "../model/Utils";
 import { IntegerInput, SelectButton } from "./InputWidgets";
 import { SelectionWeight } from "../model/OptimizerConfig";
 import { LayerSpan } from "../model/Selection";
-import { SelectionOptimization } from "../io/optimizer";
-import { fmtTime } from "./OptimizingDialog";
+import { JobView } from "../io/optimizer";
+import { OptimizationError, outcome } from "./OptimizationSummary";
+import { Candidate, SolutionBrowser, View } from "./SolutionBrowser";
 import "./SelectionOptimizer.css";
-
-export type SelOptState =
-  | { kind: 'running', startedAt: number, cancel: () => void }
-  | { kind: 'preview', result: SelectionOptimization, accept: () => void, revert: () => void }
-  | { kind: 'error', msg: string, log?: string, dismiss: () => void };
 
 const weightLabels: { [_ in SelectionWeight]: string } = { '1': "1×", '3': "3×", '10': "10×", strict: "strict" };
 
-export const SelectionOptimizerBar = ({ weight, setWeight, margin, setMargin, span, layerTitle, numCharacters, busy, onOptimize }: {
+export const SelectionOptimizerBar = ({
+  weight, setWeight, margin, setMargin, span, layerTitle, numCharacters, solving, busy, onStopSolver, onOptimize,
+}: {
   weight: SelectionWeight, setWeight: (w: SelectionWeight) => void,
   margin: number, setMargin: (m: number) => void,
   span: LayerSpan | null, layerTitle: (layer: number) => string,
   numCharacters: number,
+  /** the crossing minimization of the whole storyline is still running */
+  solving: boolean,
+  /** a selection is being optimized already (or its result was not used or discarded yet) */
   busy: boolean,
+  onStopSolver: () => void,
   onOptimize: () => void,
 }) => {
   const ready = span !== null && numCharacters > 0;
@@ -44,54 +47,75 @@ export const SelectionOptimizerBar = ({ weight, setWeight, margin, setMargin, sp
       {span === null ? "no layers selected"
         : span[0] === span[1] ? `layer ${layerTitle(span[0])}` : `layers ${layerTitle(span[0])} – ${layerTitle(span[1])}`}
     </span>
-    <button disabled={!ready || busy} onClick={onOptimize}
-      title={ready ? "re-solve these layers (plus margin) with Gurobi, keeping the rest fixed"
-        : "select characters or interactions first"}>
+    <button disabled={!ready || busy || solving} onClick={onOptimize}
+      title={solving ? "available once the crossing minimization has finished or is stopped"
+        : busy ? "use or discard the current result first"
+          : ready ? "re-solve these layers (plus margin) with Gurobi, keeping the rest fixed"
+            : "select characters or interactions first"}>
       optimize selection
     </button>
+    {solving ? <span {...cls("selection-hint")}>
+      available when the solver has finished <button onClick={onStopSolver}>stop solver now</button>
+    </span> : ""}
   </div>;
 };
 
-/** Floating panel (does not move the drawing) showing progress, the result to accept or revert, or an error. */
-export const SelectionOptimizerPanel = ({ state }: { state: SelOptState }) => {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (state.kind !== 'running') { return; }
-    const timer = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, [state.kind]);
+/** An optimization of a selection, from its start until its result is used or discarded. */
+export type SelectionRun = {
+  token: object,
+  /** the layout it started from */
+  base: Candidate,
+  job: JobView | null, // null: not started yet
+  error: string | null, // could not be started
+  view: View,
+};
 
-  if (state.kind === 'running') {
-    return <div {...cls("selopt-panel")}>
-      <FontAwesomeIcon icon={faSpinner} spin />
-      <span>optimizing the selection… {fmtTime((now - state.startedAt) / 1000)}</span>
-      <button onClick={state.cancel}>cancel</button>
-    </div>;
-  }
-  if (state.kind === 'error') {
-    return <div {...cls("selopt-panel", "selopt-error")}>
-      <span>selection optimization failed: {state.msg}</span>
-      {state.log ? <details><summary>log</summary><pre>{state.log}</pre></details> : ""}
-      <button onClick={state.dismiss}>close</button>
-    </div>;
-  }
-  const { before, after, status, wallTime, window } = state.result;
-  const delta = (a: number, b: number) => b === a ? "unchanged" : `${a} → ${b}`;
-  const unchanged = before.total === after.total && before.selected === after.selected;
-  return <div {...cls("selopt-panel")}>
-    <span>
-      selected crossings <b>{delta(before.selected, after.selected)}</b>
-      {" · "}total <b>{delta(before.total, after.total)}</b>
-      <span {...cls("selopt-meta")}>
-        {" · "}{status === 'optimal' ? "optimal" : status === 'time-limit' ? "time limit reached" : "solver stopped"}
-        {" · "}{window.free[1] - window.free[0] + 1} solver layers · {fmtTime(wallTime)}
-      </span>
-    </span>
-    {unchanged
-      ? <button onClick={state.revert}>ok</button>
-      : <React.Fragment>
-        <button {...cls("selopt-accept")} onClick={state.accept}>accept</button>
-        <button onClick={state.revert}>revert</button>
+/** Position 0 is the layout the run started from, positions 1..n are its improvements. */
+export const selectionCandidates = ({ base, job }: SelectionRun): Candidate[] => [
+  {
+    ...base, name: "current layout", origin: 'start',
+    ...(job?.selectedBefore !== undefined ? { selected: job.selectedBefore } : {}),
+    ...(job?.localBefore !== undefined ? { local: job.localBefore } : {}),
+  },
+  ...(job?.solutions ?? []).map((s, i): Candidate => ({ ...s, name: `improvement ${i + 1}`, origin: 'solver' })),
+];
+
+const delta = (a: number, b: number) => a === b ? `${a}` : `${a} → ${b}`;
+
+export const SelectionBrowser = ({ run, candidates, position, onSelect, onStop, onUse, onDiscard }: {
+  run: SelectionRun, candidates: Candidate[], position: number,
+  onSelect: (position: number) => void,
+  onStop: () => void, onUse: () => void, onDiscard: () => void,
+}) => {
+  const { job } = run;
+  const failure = run.error ?? (job?.status === 'error' ? job.error?.msg ?? "unknown error" : null);
+  const solving = failure === null && (job === null || job.status === 'running');
+  const [start, current] = [candidates[0]!, candidates[position]!];
+  const nothingFound = !solving && candidates.length === 1;
+
+  return <React.Fragment>
+    {failure !== null
+      ? <OptimizationError msg={`Selection optimization failed: ${failure}`} {...(job?.error?.log ? { log: job.error.log } : {})} />
+      : ""}
+    <SolutionBrowser title="optimizing selection" candidates={candidates} position={position} onSelect={onSelect}
+      label={<React.Fragment>
+        <strong>{position === 0 ? "current layout" : `improvement ${position} of ${candidates.length - 1}`}</strong>
+        {current.selected !== undefined && start.selected !== undefined
+          ? <React.Fragment> · selected crossings <strong>{delta(start.selected, current.selected)}</strong></React.Fragment> : ""}
+        {" · "}total <strong>{delta(start.crossings, current.crossings)}</strong>
+        <span {...cls("explore-hint")}>
+          {" · "}{solving ? <React.Fragment><FontAwesomeIcon icon={faSpinner} spin /> solving · {(job?.elapsed ?? 0).toFixed(1)} s</React.Fragment>
+            : failure !== null || !job ? "failed"
+              : `${!nothingFound ? "" : job.status === 'stopped' ? "nothing better found yet · " : "no better layout found · "}${outcome(job)}`}
+        </span>
+      </React.Fragment>}>
+      {solving && job ? <button onClick={onStop} title="keeps the improvements found so far">Stop solver</button> : ""}
+      {nothingFound ? <button onClick={onDiscard}>Close</button> : <React.Fragment>
+        <button {...cls("explore-primary")} disabled={position === 0} onClick={onUse}>
+          {position === 0 ? "Use improvement" : `Use improvement ${position}`}
+        </button>
+        <button onClick={onDiscard}>Discard</button>
       </React.Fragment>}
-  </div>;
+    </SolutionBrowser>
+  </React.Fragment>;
 };

@@ -2,9 +2,13 @@
 //
 // Local backend for NarratiViz-ILP.
 //  - serves the production build (../build)
-//  - POST /api/optimize: minimizes crossings of a .master instance with the
-//    Gurobi-based storyline_sl solver and returns the reordered .master file
-//  - GET  /api/health:   reports whether the solver binary can be found
+//  - POST /api/jobs:           minimizes crossings of a .master instance with the
+//    Gurobi-based storyline_sl solver, in the background
+//  - POST /api/selection-jobs: re-optimizes the layers around a selection (window.js)
+//    with gurobi_cl, in the background
+//  - GET, DELETE /api/jobs/<id>: poll either kind of job for the solutions found so far; stop it
+//  - POST /api/optimize:       like /api/jobs, but answers with the final result
+//  - GET  /api/health:         reports whether the solver binary can be found
 //
 // No dependencies besides Node.js. On Windows the (Linux) solver binary is run
 // through WSL; when this server itself runs on Linux the binary is run directly.
@@ -126,13 +130,17 @@ const tail = (s, n = 40) => s.split(/\r?\n/).filter(l => l.trim()).slice(-n).joi
 
 const jobs = new Map();
 const SOLUTION_POLL_MS = 200;
-const ABANDONED_AFTER_MS = 30_000; // a client that stops polling for this long has gone away
+// a client that stops polling for this long has gone away (browsers let hidden tabs poll only once a minute)
+const ABANDONED_AFTER_MS = 90_000;
 const FORGET_AFTER_MS = 15 * 60_000;
 
 const solFileNumber = f => parseInt(/^inter_(\d+)\.sol$/.exec(f)[1], 10);
 
-/** Watches a job directory for complete intermediate solutions. */
-function solutionWatcher(dir, master, conv, startedAt, onSolution) {
+/**
+ * Watches a job directory for complete intermediate solutions. `decode` turns the text of a .sol file into
+ * a solution ({ master, crossings, objective, ... }), or null if it is incomplete or not worth listing.
+ */
+function solutionWatcher(dir, decode, startedAt, onSolution) {
   const handled = new Map(); // file -> signature already processed
   const pending = new Map(); // file -> signature seen once; processed when unchanged on the next scan
   let lastMaster = null;
@@ -151,20 +159,15 @@ function solutionWatcher(dir, master, conv, startedAt, onSolution) {
       handled.set(f, sig);
       let text;
       try { text = fs.readFileSync(path.join(dir, f), 'utf8'); } catch { handled.delete(f); continue; }
-      const decoded = decodeSol(text, conv);
-      if (!decoded) continue; // incomplete, or a sub-model's solution
-      const applied = applyLayerGroups(master, conv, decoded.groups);
-      if (applied.master === lastMaster) continue;
-      lastMaster = applied.master;
-      onSolution({
-        crossings: countCrossings(applied.optimizedLayers),
-        objective: decoded.objective,
-        foundAt: (Date.now() - startedAt) / 1000,
-        master: applied.master,
-      });
+      const solution = decode(text);
+      if (!solution || solution.master === lastMaster) continue;
+      lastMaster = solution.master;
+      // several solutions may be picked up by one scan, so use the time the file was written
+      const foundAt = Math.max(0, Math.min(Date.now(), st.mtimeMs) - startedAt) / 1000;
+      onSolution({ ...solution, foundAt });
     }
   };
-  return { scan, lastMaster: () => lastMaster };
+  return { scan };
 }
 
 function noSolutionMessage(output, code, args) {
@@ -180,19 +183,9 @@ function noSolutionMessage(output, code, args) {
   return `the solver did not produce a solution (exit code ${code}${errorCode ? `, Gurobi error ${errorCode}` : ''}).`;
 }
 
-/** Validate and convert the instance, then start the solver in the background. Throws ConversionError synchronously. */
-function startJob(body) {
-  const master = parseMaster(String(body.master ?? ''));
-  const conv = masterToSl(master);
-  const { formulation, args } = solverArgs(body.options);
+function createJob(fields) {
   const job = {
     id: crypto.randomUUID(),
-    fileName: String(body.fileName ?? 'instance'),
-    formulation,
-    timeLimit: Number(args[args.indexOf('--timeout') + 1]),
-    crossingsBefore: countCrossings(master.layers.map(l => l.groups)),
-    numCharacters: conv.numChars,
-    numSolverLayers: conv.numSlLayers,
     status: 'running', // running | done | stopped | error
     solutions: [],
     result: null,
@@ -201,77 +194,35 @@ function startJob(body) {
     finishedAt: null,
     lastPoll: Date.now(),
     controller: new AbortController(),
+    ...fields,
   };
   jobs.set(job.id, job);
-  console.log(`job ${job.id.slice(0, 8)}: ${job.fileName} [${formulation}] started`);
-
-  if (conv.numSlLayers === 0) {
-    const text = master.lines.join('\n');
-    job.solutions.push({ index: 0, crossings: job.crossingsBefore, objective: null, foundAt: 0, master: text });
-    job.result = { stats: { skipped: true, crossingsBefore: job.crossingsBefore, crossingsAfter: job.crossingsBefore } };
-    job.status = 'done';
-    job.finishedAt = Date.now();
-    job.done = Promise.resolve();
-  } else {
-    job.done = runJob(job, master, conv, args);
-  }
+  console.log(`job ${job.id.slice(0, 8)}: ${job.fileName} [${job.formulation}] started`);
   return job;
 }
 
-async function runJob(job, master, conv, args) {
-  const dir = fs.mkdtempSync(path.join(WORK_DIR, 'nvilp-'));
-  const watcher = solutionWatcher(dir, master, conv, job.startedAt,
-    sol => job.solutions.push({ index: job.solutions.length, ...sol }));
+const addSolution = (job, solution) => job.solutions.push({ index: job.solutions.length, ...solution });
+
+/**
+ * Run a job's solver in a fresh working directory, listing the intermediate solutions while it runs.
+ *  - prepare(dir):             write the solver's input files
+ *  - run(dir):                 run the solver, resolves with { code, output }
+ *  - decode(text):             see solutionWatcher
+ *  - finish(dir, code, output): read the final result, returns job.result; throws if there is none
+ */
+async function executeJob(job, { prefix, prepare, run, decode, finish }) {
+  const dir = fs.mkdtempSync(path.join(WORK_DIR, prefix));
+  const watcher = solutionWatcher(dir, decode, job.startedAt, sol => addSolution(job, sol));
   let timer = null;
   try {
-    fs.writeFileSync(path.join(dir, 'instance.sl'), conv.sl);
-    fs.writeFileSync(path.join(dir, 'gurobi.env'), 'SolFiles inter\n');
+    prepare(dir);
     timer = setInterval(() => watcher.scan(false), SOLUTION_POLL_MS);
-    const { code, output } = await runSolver(dir, args, job.controller.signal);
+    const { code, output } = await run(dir);
     clearInterval(timer);
     watcher.scan(true);
-
-    const resultFile = `${job.formulation}_instance.sl`;
-    const files = fs.readdirSync(dir);
-    if (!files.includes(resultFile)) {
-      throw Object.assign(new Error(noSolutionMessage(output, code, args)), { log: tail(output) });
-    }
-    let solverStats = {};
-    const jsonFile = files.find(f => f.endsWith('.json'));
-    if (jsonFile) { try { solverStats = JSON.parse(fs.readFileSync(path.join(dir, jsonFile), 'utf8')); } catch { } }
-
-    const applied = applySlResult(master, conv, fs.readFileSync(path.join(dir, resultFile), 'utf8'));
-    const crossingsAfter = countCrossings(applied.optimizedLayers);
-    // Gurobi's reported final solution may be a different ordering with the same number of crossings
-    // as the last intermediate one; only list it if it is actually better (or nothing was listed yet).
-    const best = job.solutions[job.solutions.length - 1];
-    if (!best || crossingsAfter < best.crossings) {
-      job.solutions.push({
-        index: job.solutions.length, crossings: crossingsAfter, objective: solverStats.crossings ?? null,
-        foundAt: (Date.now() - job.startedAt) / 1000, master: applied.master,
-      });
-    }
-
-    job.result = {
-      stats: {
-        formulation: job.formulation,
-        crossingsBefore: job.crossingsBefore,
-        crossingsAfter: job.solutions[job.solutions.length - 1].crossings,
-        solverCrossings: typeof solverStats.crossings === 'number' ? Math.round(solverStats.crossings) : null,
-        lowerBound: typeof solverStats.lowerbound === 'number' ? solverStats.lowerbound : null,
-        gap: typeof solverStats.gap === 'number' ? solverStats.gap : null,
-        timedOut: solverStats.timeout === 'True',
-        solverTime: typeof solverStats.time === 'number' ? solverStats.time : null,
-        wallTime: (Date.now() - job.startedAt) / 1000,
-        bbNodes: solverStats.bbnodes ?? null,
-        numCharacters: conv.numChars,
-        numSolverLayers: conv.numSlLayers,
-        args,
-      },
-      log: tail(output, 15),
-    };
+    job.result = finish(dir, code, output);
     job.status = 'done';
-    console.log(`job ${job.id.slice(0, 8)}: done, ${job.crossingsBefore} -> ${crossingsAfter} crossings, ` +
+    console.log(`job ${job.id.slice(0, 8)}: done, ${job.crossingsBefore} -> ${job.result.stats.crossingsAfter} crossings, ` +
       `${job.solutions.length} solutions, ${job.result.stats.wallTime}s`);
   } catch (err) {
     if (timer) clearInterval(timer);
@@ -297,6 +248,163 @@ async function runJob(job, master, conv, args) {
   }
 }
 
+/** Validate and convert the instance, then start the solver in the background. Throws ConversionError synchronously. */
+function startJob(body) {
+  const master = parseMaster(String(body.master ?? ''));
+  const conv = masterToSl(master);
+  const { formulation, args } = solverArgs(body.options);
+  const job = createJob({
+    fileName: String(body.fileName ?? 'instance'),
+    formulation,
+    timeLimit: Number(args[args.indexOf('--timeout') + 1]),
+    crossingsBefore: countCrossings(master.layers.map(l => l.groups)),
+  });
+
+  if (conv.numSlLayers === 0) {
+    const text = master.lines.join('\n');
+    addSolution(job, { crossings: job.crossingsBefore, objective: null, foundAt: 0, master: text });
+    job.result = { stats: { skipped: true, crossingsBefore: job.crossingsBefore, crossingsAfter: job.crossingsBefore } };
+    job.status = 'done';
+    job.finishedAt = Date.now();
+    job.done = Promise.resolve();
+    return job;
+  }
+
+  job.done = executeJob(job, {
+    prefix: 'nvilp-',
+    prepare: dir => {
+      fs.writeFileSync(path.join(dir, 'instance.sl'), conv.sl);
+      fs.writeFileSync(path.join(dir, 'gurobi.env'), 'SolFiles inter\n');
+    },
+    run: dir => runSolver(dir, args, job.controller.signal),
+    decode: text => {
+      const decoded = decodeSol(text, conv);
+      if (!decoded) return null; // incomplete, or a sub-model's solution
+      const applied = applyLayerGroups(master, conv, decoded.groups);
+      return { crossings: countCrossings(applied.optimizedLayers), objective: decoded.objective, master: applied.master };
+    },
+    finish: (dir, code, output) => {
+      const resultFile = `${job.formulation}_instance.sl`;
+      const files = fs.readdirSync(dir);
+      if (!files.includes(resultFile)) {
+        throw Object.assign(new Error(noSolutionMessage(output, code, args)), { log: tail(output) });
+      }
+      let solverStats = {};
+      const jsonFile = files.find(f => f.endsWith('.json'));
+      if (jsonFile) { try { solverStats = JSON.parse(fs.readFileSync(path.join(dir, jsonFile), 'utf8')); } catch { } }
+
+      const applied = applySlResult(master, conv, fs.readFileSync(path.join(dir, resultFile), 'utf8'));
+      const crossingsAfter = countCrossings(applied.optimizedLayers);
+      // Gurobi's reported final solution may be a different ordering with the same number of crossings
+      // as the last intermediate one; only list it if it is actually better (or nothing was listed yet).
+      const best = job.solutions[job.solutions.length - 1];
+      if (!best || crossingsAfter < best.crossings) {
+        addSolution(job, {
+          crossings: crossingsAfter, objective: solverStats.crossings ?? null,
+          foundAt: (Date.now() - job.startedAt) / 1000, master: applied.master,
+        });
+      }
+      const gap = typeof solverStats.gap === 'number' ? solverStats.gap : null;
+      const timedOut = solverStats.timeout === 'True';
+      return {
+        stats: {
+          formulation: job.formulation,
+          crossingsBefore: job.crossingsBefore,
+          crossingsAfter: job.solutions[job.solutions.length - 1].crossings,
+          solverCrossings: typeof solverStats.crossings === 'number' ? Math.round(solverStats.crossings) : null,
+          lowerBound: typeof solverStats.lowerbound === 'number' ? solverStats.lowerbound : null,
+          gap,
+          optimal: !timedOut && gap !== null && gap < 1e-4,
+          timedOut,
+          solverTime: typeof solverStats.time === 'number' ? solverStats.time : null,
+          wallTime: (Date.now() - job.startedAt) / 1000,
+          bbNodes: solverStats.bbnodes ?? null,
+          numCharacters: conv.numChars,
+          numSolverLayers: conv.numSlLayers,
+          args,
+        },
+        log: tail(output, 15),
+      };
+    },
+  });
+  return job;
+}
+
+/**
+ * Selection-priority re-optimization: solve only a window of layers (see window.js).
+ * body: { master, characters: string[], span: [first, last] (master layer indices),
+ *         margin, weight: 1 | 3 | 10 | 'strict', timeLimit, seed }
+ * The job lists only solutions that improve the weighted objective, compared to the current layout and
+ * to each other. Besides the crossings of the whole drawing, each has the number of prioritized crossings
+ * (`selected`) and of all crossings that the window can influence (`local`).
+ */
+function startSelectionJob(body) {
+  const master = parseMaster(String(body.master ?? ''));
+  const model = buildWindowModel(master, {
+    characters: Array.isArray(body.characters) ? body.characters : [],
+    span: Array.isArray(body.span) && body.span.length === 2 ? body.span.map(Number) : [0, 0],
+    margin: body.margin, weight: body.weight,
+  });
+  const timeLimit = int(body.timeLimit, 1, 3600, 60);
+  const seed = int(body.seed, 0, 2 ** 31 - 1, 0);
+  const before = windowStats(master.layers.map(l => l.groups), model);
+  const job = createJob({
+    fileName: `selection, layers ${model.window.free.join('-')}, W=${model.window.W}, ${model.size.binaries} binaries`,
+    formulation: 'selection window',
+    timeLimit,
+    crossingsBefore: before.total,
+    selectedBefore: before.selected,
+    localBefore: before.local,
+  });
+
+  const weighted = s => model.window.W * s.selected + (s.total - s.selected);
+  let best = weighted(before);
+  /** The solution in a .sol file, or null unless it beats everything seen so far. */
+  const improvement = text => {
+    const applied = applyWindow(master, model, decodeWindowSol(text, model));
+    const { total, selected, local } = windowStats(applied.optimizedLayers, model);
+    const cost = weighted({ total, selected });
+    if (cost >= best) return null;
+    best = cost;
+    return { crossings: total, selected, local, objective: null, master: applied.master };
+  };
+
+  job.done = executeJob(job, {
+    prefix: 'nvwin-',
+    prepare: dir => {
+      fs.writeFileSync(path.join(dir, 'window.lp'), model.lp);
+      fs.writeFileSync(path.join(dir, 'start.mst'), model.start);
+    },
+    run: dir => runProcess(dir, GUROBI_CL, [
+      `TimeLimit=${timeLimit}`, `Seed=${seed}`, 'MIPGap=0', 'MIPGapAbs=0.5', 'SolFiles=inter',
+      'ResultFile=window.sol', 'InputFile=start.mst', toSolverPath(path.join(dir, 'window.lp')),
+    ], { LD_LIBRARY_PATH: `${GUROBI_HOME}/lib` }, job.controller.signal),
+    decode: text => {
+      try { return improvement(text); } catch { return null; } // incomplete file
+    },
+    finish: (dir, code, output) => {
+      const solFile = path.join(dir, 'window.sol');
+      if (!fs.existsSync(solFile)) {
+        throw Object.assign(new Error(`gurobi_cl did not produce a solution (exit code ${code})`), { log: tail(output) });
+      }
+      const last = improvement(fs.readFileSync(solFile, 'utf8'));
+      if (last) addSolution(job, { ...last, foundAt: (Date.now() - job.startedAt) / 1000 });
+      return {
+        stats: {
+          formulation: job.formulation,
+          crossingsBefore: before.total,
+          crossingsAfter: job.solutions[job.solutions.length - 1]?.crossings ?? before.total,
+          optimal: /Optimal solution found/.test(output),
+          timedOut: /Time limit reached/.test(output),
+          wallTime: (Date.now() - job.startedAt) / 1000,
+        },
+        log: tail(output, 15),
+      };
+    },
+  });
+  return job;
+}
+
 const jobView = (job, from) => ({
   id: job.id,
   status: job.status,
@@ -304,8 +412,8 @@ const jobView = (job, from) => ({
   formulation: job.formulation,
   timeLimit: job.timeLimit,
   crossingsBefore: job.crossingsBefore,
-  numCharacters: job.numCharacters,
-  numSolverLayers: job.numSolverLayers,
+  selectedBefore: job.selectedBefore,
+  localBefore: job.localBefore,
   elapsed: ((job.finishedAt ?? Date.now()) - job.startedAt) / 1000,
   totalSolutions: job.solutions.length,
   solutions: job.solutions.slice(from),
@@ -337,74 +445,6 @@ async function optimize(body, signal) {
   }
   if (job.status === 'stopped') throw new Error('cancelled');
   throw Object.assign(new Error(job.error.msg), { log: job.error.log });
-}
-
-// ---------------------------------------------------------------------------
-// selection-priority re-optimization: solve only a window of layers (see window.js)
-
-const removeDir = dir => {
-  if (process.env.KEEP_TMP) return;
-  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
-  catch (err) { console.log(`  warning: could not remove ${dir}: ${err.message}`); }
-};
-
-/**
- * body: { master, characters: string[], span: [first, last] (master layer indices),
- *         margin, weight: 1 | 3 | 10 | 'strict', timeLimit, seed }
- */
-async function optimizeSelection(body, signal) {
-  const master = parseMaster(String(body.master ?? ''));
-  const model = buildWindowModel(master, {
-    characters: Array.isArray(body.characters) ? body.characters : [],
-    span: Array.isArray(body.span) && body.span.length === 2 ? body.span.map(Number) : [0, 0],
-    margin: body.margin, weight: body.weight,
-  });
-  const timeLimit = int(body.timeLimit, 1, 3600, 60);
-  const seed = int(body.seed, 0, 2 ** 31 - 1, 0);
-  const startedAt = Date.now();
-  const dir = fs.mkdtempSync(path.join(WORK_DIR, 'nvwin-'));
-  let stopped = false;
-  try {
-    fs.writeFileSync(path.join(dir, 'window.lp'), model.lp);
-    fs.writeFileSync(path.join(dir, 'start.mst'), model.start);
-    const { code, output } = await runProcess(dir, GUROBI_CL, [
-      `TimeLimit=${timeLimit}`, `Seed=${seed}`, 'MIPGap=0', 'MIPGapAbs=0.5', 'ResultFile=window.sol', 'InputFile=start.mst',
-      toSolverPath(path.join(dir, 'window.lp')),
-    ], { LD_LIBRARY_PATH: `${GUROBI_HOME}/lib` }, signal);
-
-    const solFile = path.join(dir, 'window.sol');
-    if (!fs.existsSync(solFile)) {
-      throw Object.assign(new Error(`gurobi_cl did not produce a solution (exit code ${code})`), { log: tail(output) });
-    }
-    const groups = decodeWindowSol(fs.readFileSync(solFile, 'utf8'), model);
-    let applied = applyWindow(master, model, groups);
-    const before = windowStats(master.layers.map(l => l.groups), model);
-    let after = windowStats(applied.optimizedLayers, model);
-    // Gurobi may return a different ordering of equal cost; only replace the layout if it is better
-    const weighted = s => model.window.W * s.selected + (s.total - s.selected);
-    if (weighted(after) >= weighted(before)) {
-      applied = { master: master.lines.join('\n') };
-      after = before;
-    }
-    const result = {
-      master: applied.master,
-      before, after,
-      status: /Optimal solution found/.test(output) ? 'optimal' : /Time limit reached/.test(output) ? 'time-limit' : 'other',
-      wallTime: (Date.now() - startedAt) / 1000,
-      window: model.window,
-      size: model.size,
-      log: tail(output, 15),
-    };
-    console.log(`window [${model.window.free}] (span ${model.window.span}, W=${model.window.W}): ` +
-      `selected ${before.selected} -> ${after.selected}, total ${before.total} -> ${after.total}, ` +
-      `${result.status}, ${result.wallTime}s, ${model.size.binaries} binaries`);
-    return result;
-  } catch (err) {
-    stopped = signal.aborted;
-    throw err;
-  } finally {
-    if (stopped) setTimeout(() => removeDir(dir), 2000); else removeDir(dir);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -454,11 +494,14 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, { ok: exists, solver: SOLVER_PATH, viaWsl: USE_WSL, formulations: FORMULATIONS });
   }
 
-  // start a job: { master, fileName, options } -> { ok, job }
-  if (pathname === '/api/jobs' && req.method === 'POST') {
+  // start a job; both answer { ok, job }
+  //   POST /api/jobs            { master, fileName, options }
+  //   POST /api/selection-jobs  see startSelectionJob
+  const start = { '/api/jobs': startJob, '/api/selection-jobs': startSelectionJob }[pathname];
+  if (start && req.method === 'POST') {
     return readJsonBody(req, res, body => {
       try {
-        const job = startJob(body);
+        const job = start(body);
         job.watched = true;
         sendJson(res, 200, { ok: true, job: jobView(job, 0) });
       } catch (err) {
@@ -500,21 +543,6 @@ const server = http.createServer((req, res) => {
     });
   }
 
-  // re-optimize a window around a selection, answers when gurobi_cl has finished
-  if (pathname === '/api/optimize-selection' && req.method === 'POST') {
-    return readJsonBody(req, res, async body => {
-      const controller = new AbortController();
-      res.on('close', () => { if (!res.writableFinished) controller.abort(); });
-      try {
-        sendJson(res, 200, { ok: true, ...(await optimizeSelection(body, controller.signal)) });
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        console.log(`  selection window failed: ${err instanceof ConversionError || err.log ? err.message : err.stack}`);
-        sendJson(res, err instanceof ConversionError ? 422 : 500, { ok: false, error: err.message, log: err.log });
-      }
-    });
-  }
-
   if (req.method === 'GET') return serveStatic(req, res);
   res.writeHead(405); res.end();
 });
@@ -526,4 +554,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, optimize, optimizeSelection, startJob, jobView };
+module.exports = { server, optimize, startJob, startSelectionJob, jobView };

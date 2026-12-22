@@ -4,8 +4,7 @@
 
 import React, { useCallback, useRef, useState } from "react";
 import { cls, matchByKind, unimplemented } from "../model/Utils";
-import { master2storyline, MasterStoryline, sgbFile } from "../io/sgb";
-import { formatError } from "parsimmon";
+import { MasterStoryline, parseMaster } from "../io/sgb";
 import './StorylineFromFile.css';
 
 type Props = { handler: (file: File) => Promise<{ kind: 'pass' } | { kind: 'error', msg: string }> };
@@ -72,13 +71,3 @@ export const masterFilesWithSource =
       if (result.kind === 'pass') { onSuccess(result.story, str, file.name) };
       return result;
     }
-
-export const parseMaster = (raw: string) => {
-  const parsed = sgbFile('loose', 'master').parse(raw);
-  if (!parsed.status) {
-    return { kind: 'error' as const, msg: `Could not parse master file: ${formatError(raw, parsed)}` };
-  }
-  const story = master2storyline(parsed.value);
-  console.log(story);
-  return { kind: 'pass' as const, story };
-}

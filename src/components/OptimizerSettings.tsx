@@ -32,7 +32,7 @@ export const OptimizerSettings = ({ config, setConfig, health }: Props) => {
       </span>
     </div>
     <p {...cls("opt-panel-hint")}>
-      Applied to every .master file right after loading, before the wiggle optimization and drawing.
+      Starts right after loading a .master file. The storyline is shown immediately and improves while the solver runs.
     </p>
 
     <div {...cls("settings-container", "opt-grid")}>
@@ -40,22 +40,11 @@ export const OptimizerSettings = ({ config, setConfig, health }: Props) => {
       <BinarySelect<"true" | "false"> value={`${config.enabled}`} options={onOff}
         toggle={() => commit(c => c.enabled = !c.enabled)} />
 
-      <div {...cls("settings-label", { "opt-disabled": off })}>intermediate solutions</div>
-      <BinarySelect<"true" | "false"> value={`${config.showIntermediate}`}
-        options={{ left: ["false", "final only"], right: ["true", "browse while solving"] }}
-        classNames={[{ "opt-disabled": off }]}
-        toggle={() => commit(c => c.showIntermediate = !c.showIntermediate)} />
-
       <div {...cls("settings-label")}>wiggle minimization</div>
       <div {...cls("opt-stack")}>
-        <SelectButton<AlignCriterion> value={config.intermediateAlignment} labels={alignmentLabels}
-          setValue={a => commit(c => c.intermediateAlignment = a)} />
-        <span {...cls("opt-note")}>
-          {config.enabled && config.showIntermediate ? "for intermediate solutions; " : ""}
-          the final drawing starts with it and can be changed there
-          {config.intermediateAlignment === 'strict-center' && config.enabled && config.showIntermediate
-            ? " · center skips the wiggle optimization while browsing" : ""}
-        </span>
+        <SelectButton<AlignCriterion> value={config.initialAlignment} labels={alignmentLabels}
+          setValue={a => commit(c => c.initialAlignment = a)} />
+        <span {...cls("opt-note")}>the drawing starts with it; it can be changed there at any time</span>
       </div>
 
       <div {...cls("settings-label", { "opt-disabled": off })}>formulation</div>

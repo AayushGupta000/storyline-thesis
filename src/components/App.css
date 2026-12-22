@@ -9,3 +9,26 @@
 .nv__hidden {
   display: none;
 }
+
+.drawing {
+  position: relative;
+  min-height: 120px;
+}
+
+.drawing-outdated .storyline-container {
+  opacity: 0.35;
+}
+
+.drawing-label {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.8ex;
+  padding: 2px 10px;
+  border-radius: 1ex;
+  background-color: white;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+}

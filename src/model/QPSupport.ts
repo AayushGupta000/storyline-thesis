@@ -204,11 +204,6 @@ const fmtC = (c: QPConstraint) => {
   return `${stringify(term)} ${c.kind} ${c.right - num}`;
 }
 
-export const uniqueIds = (ts: QPTerm[]): string[] => _.uniq(ts.flatMap(t => matchByKind(t, {
-  linear: l => l.varIds,
-  quadratic: q => [...q.varIds, ...q.lin.varIds],
-})));
-
 export type Bound = { lb: number, id: string, ub: number };
 
 export const fmtQP = (

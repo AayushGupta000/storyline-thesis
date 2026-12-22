@@ -28,5 +28,4 @@ export const alignmentLabels: { [_ in AlignCriterion]: string } = {
   "strict-center": "center",
   "sum-of-heights": "wiggle-height",
   "least-squares": "square-height",
-  "wiggle-count": "wiggle-count",
 }

@@ -35,31 +35,37 @@ NarratiViz ILP
 > rounding, start heuristic, time limit, seed) are chosen on the start page and
 > remembered in the browser.
 >
-> **Intermediate solutions**: each run is a job (`POST /api/jobs`, poll
-> `GET /api/jobs/<id>?from=<n>`, stop with `DELETE /api/jobs/<id>`).  A `gurobi.env`
+> **While the solver runs**: a loaded storyline is shown immediately in its input order,
+> and crossings are minimized in the background.  Above the drawing there is one bar and
+> a slider position per solution found so far (input order first).  The drawing follows
+> the best solution until you pick one yourself or start selecting a region; the solver
+> can be stopped at any time and keeps what it has found.  All drawing settings can be
+> changed meanwhile; the start page's "wiggle minimization" choice is only the initial
+> one.  Layouts are computed in a web worker (`src/layout.worker.ts`), so the page stays
+> responsive; a layout that takes long is abandoned when you ask for a different one.
+>
+> Each run is a job (`POST /api/jobs`, poll `GET /api/jobs/<id>?from=<n>`, stop with
+> `DELETE /api/jobs/<id>`; jobs that are not polled for 90 s are stopped).  A `gurobi.env`
 > with `SolFiles inter` in the job directory makes Gurobi write every new incumbent
 > to `inter_<n>.sol`; the server decodes the `ord_t_a_b` variables of each into a
-> `.master` file (same rule as `storylines::getResult`).  With "browse while solving"
-> on, a page with a slider over all solutions (input order first) appears after
-> loading; you can stop the solver at any time and continue with any solution.
-> The start page's "wiggle minimization" choice sets how these solutions are drawn
-> (default *center*: no wiggle optimization and no block LP, so browsing stays fast)
-> and the alignment the final page starts with; the chosen solution is laid out again
-> with the final page's settings, which can be changed there as usual.
+> `.master` file (same rule as `storylines::getResult`).
 > Crossing counts shown are recounted from the orderings: for some heuristic
 > incumbents Gurobi's objective overstates the true count by one or two.
 >
-> **Optimize a selection** (`server/window.js`, `POST /api/optimize-selection`): on the
-> final page, select characters/interactions with the box or lasso; the layers under
-> the drawn regions form the selection's *span* (shown as a light band).  "optimize
-> selection" re-solves only the span plus a margin of layers on each side, keeping
-> every other layer fixed, with crossings that involve a selected character inside the
-> span weighted 1×/3×/10× or *strict* (a weight larger than all other crossing terms
-> together, i.e. first the fewest selected crossings, then the fewest other ones).
+> **Optimize a selection** (`server/window.js`, `POST /api/selection-jobs`): select
+> characters/interactions with the box or lasso; the layers under the drawn regions form
+> the selection's *span* (shown as a light band).  Once the solver has finished or was
+> stopped, "optimize selection" re-solves only the span plus a margin of layers on each
+> side of the solution being shown, keeping every other layer fixed, with crossings that
+> involve a selected character inside the span weighted 1×/3×/10× or *strict* (a weight
+> larger than all other crossing terms together, i.e. first the fewest selected
+> crossings, then the fewest other ones).
 > The window is a separate linear-ordering ILP written as an LP file and solved with
 > Gurobi's `gurobi_cl`, starting from the current layout (60 s limit); `storyline_sl`
-> is not involved.  The result is shown as a preview with the before/after counts and
-> can be accepted or reverted.
+> is not involved.  It is a job like the one above: every solution that improves the
+> weighted objective can be browsed while it runs.  The bars then show the crossings the
+> window can change, with those of the selection in orange.  Using an improvement adds
+> it to the storyline's solutions; discarding returns to the layout it started from.
 
 NarratiViz
 ----------

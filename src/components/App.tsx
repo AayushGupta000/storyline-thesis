@@ -2,63 +2,46 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import React, { useEffect, useRef, useState } from "react";
-import { align, AlignCriterion } from "../model/Align";
-import { Storyline, WithAlignedGroups, WithLayerDescriptions, WithRealizedGroups } from "../model/Storyline";
-import { DrawingFrag, JustifyConfig, justifyLayers } from "../model/Justify";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faSpinner } from "@fortawesome/free-solid-svg-icons";
 import { StorylineComponent } from "./StorylineComponent";
-import { masterFilesWithSource, parseMaster, SelectFile } from "./StorylineFromFile";
-import { alignmentLabels, defaultConfig, UserConfig } from "../model/Config";
+import { masterFilesWithSource, SelectFile } from "./StorylineFromFile";
+import { defaultConfig, UserConfig } from "../model/Config";
 import { SettingsComponent } from "./SettingsComponent";
-import { printMetrics } from "../model/Metrics";
+import { countCrossings, printMetrics } from "../model/Metrics";
 import { MasterStoryline } from "../io/sgb";
-import {
-  BackendHealth, checkBackend, JobView, OptimizationStats, optimizeSelection, pollJob, SelectionOptimization, startJob, stopJob,
-} from "../io/optimizer";
-import { Candidate, ExploreSolutions, JobProgress, Laid } from "./ExploreSolutions";
-import {
-  describeOptimizerConfig, intermediateBlockHandling, loadOptimizerConfig, OptimizerConfig, saveOptimizerConfig,
-} from "../model/OptimizerConfig";
+import { BackendHealth, checkBackend, followJob, startJob, startSelectionJob, stopJob } from "../io/optimizer";
+import { Laid, layoutConfig } from "../model/Layout";
+import { describeOptimizerConfig, loadOptimizerConfig, OptimizerConfig, saveOptimizerConfig } from "../model/OptimizerConfig";
 import { OptimizerSettings } from "./OptimizerSettings";
-import { InstanceInfo, OptimizationSummary, OptimizingDialog } from "./OptimizingDialog";
+import { fmtTime, InstanceInfo, isSolving, MainRun, OptimizationError, OptimizationSummary } from "./OptimizationSummary";
+import { Candidate, SolutionBrowser, View } from "./SolutionBrowser";
 import { SelectionDetails, SelectionToolbar } from "./SelectionToolbar";
 import { emptySelection, interactionKey, parseInteractionKey, Selection, SelectionTarget, SelectionTool } from "../model/Selection";
-import { SelectionOptimizerBar, SelectionOptimizerPanel } from "./SelectionOptimizer";
+import { SelectionBrowser, selectionCandidates, SelectionOptimizerBar, SelectionRun } from "./SelectionOptimizer";
+import { useLayout } from "./useLayout";
+import { cls } from "../model/Utils";
 import "./PKColors.css";
 import "./App.css";
 
-type Loaded = { instance: InstanceInfo, raw: string, original: MasterStoryline };
+/** The loaded file, as read. */
+type Loaded = {
+  instance: InstanceInfo,
+  raw: string,
+  crossings: number,
+  names: ReadonlyMap<string, string>,
+  /** the solver options it was loaded with */
+  description: string,
+};
 
-type Props = {};
-type State = { kind: 'ready' }
-  | { kind: 'optimizing', loaded: Loaded, options: OptimizerConfig }
-  | { kind: 'exploring', loaded: Loaded, options: OptimizerConfig }
-  | { kind: 'optimize-error', loaded: Loaded, msg: string, log?: string }
-  | { kind: 'processing', story: Storyline<WithRealizedGroups, WithLayerDescriptions> }
-  | {
-    kind: 'show',
-    story: Storyline<WithAlignedGroups, WithLayerDescriptions>,
-    fragments: DrawingFrag[],
-  };
-
-type Summary = { fileName: string, stats: OptimizationStats | 'disabled' | 'skipped-by-user' };
-
-/** The parts of the layout that differ between the intermediate solutions and the final page. */
-type LayoutMode = { alignmentMode: AlignCriterion, blockHandling: JustifyConfig["blockHandling"] };
-
-type Drawn = { story: Storyline<WithAlignedGroups, WithLayerDescriptions>, fragments: DrawingFrag[] };
-
-/** State of the selection-priority optimization on the final page. */
-type SelOpt =
-  | { kind: 'running', startedAt: number, controller: AbortController }
-  | { kind: 'preview', result: SelectionOptimization, previous: Drawn, previousMaster: string }
-  | { kind: 'error', msg: string, log?: string };
-
-/** Time limit for re-optimizing a selection (it runs while the user waits on the final page). */
+/** Time limit for re-optimizing a selection. */
 const SELECTION_TIME_LIMIT = 60;
 
+const following: View = { position: 0, follow: true };
+
 /** The selected characters plus the members of the selected interactions. */
-const selectedCharacters = (sel: Selection, story: Drawn['story']) => {
+const selectedCharacters = (sel: Selection, story: Laid['story']) => {
   const chars = new Set(sel.characters);
   for (const key of sel.interactions) {
     const { layer, topChar } = parseInteractionKey(key);
@@ -68,7 +51,7 @@ const selectedCharacters = (sel: Selection, story: Drawn['story']) => {
 };
 
 /** Interactions are keyed by their topmost character, which may change when a layer is reordered. */
-const remapInteractions = (sel: Selection, story: Drawn['story']): Selection => {
+const remapInteractions = (sel: Selection, story: Laid['story']): Selection => {
   if (sel.interactions.size === 0) { return sel; }
   const interactions = new Set<string>();
   for (const key of sel.interactions) {
@@ -79,299 +62,219 @@ const remapInteractions = (sel: Selection, story: Drawn['story']): Selection => 
   return { ...sel, interactions };
 };
 
+/** The most recent candidate with the fewest crossings. */
+const bestPosition = (candidates: Candidate[]) =>
+  candidates.reduce((best, c, i) => c.crossings <= candidates[best]!.crossings ? i : best, 0);
 
-export const App = ({ }: Props) => {
-  const [state, setState] = useState<State>({ kind: 'ready' });
+export const App = () => {
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [config, setConfig] = useState<UserConfig>(defaultConfig)
   const [optConfig, setOptConfigState] = useState<OptimizerConfig>(loadOptimizerConfig);
   const [health, setHealth] = useState<BackendHealth>({ kind: 'checking' });
-  const [summary, setSummary] = useState<Summary | null>(null);
-  const loadTokenRef = useRef<object | null>(null); // identifies the current load; anything older is ignored
-  const [job, setJob] = useState<JobProgress | null>(null);
-  const [selection, setSelection] = useState<Selection>(emptySelection);
+
+  // crossing minimization of the whole storyline
+  const [run, setRun] = useState<MainRun>({ kind: 'disabled' });
+  const [accepted, setAccepted] = useState<Candidate[]>([]); // results of optimizing selections that were put to use
+  const [view, setView] = useState<View>(following);
+  const loadToken = useRef<object | null>(null); // identifies the current load; anything older is ignored
+
+  const [rawSelection, setSelection] = useState<Selection>(emptySelection);
   const [selectionTool, setSelectionTool] = useState<SelectionTool>('box');
   const [selectionTarget, setSelectionTarget] = useState<SelectionTarget>('both');
-  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
-  const [currentMaster, setCurrentMaster] = useState<string | null>(null); // the master file being shown
-  const [selOpt, setSelOpt] = useState<SelOpt | null>(null);
+  const [selRun, setSelRun] = useState<SelectionRun | null>(null);
+  const selToken = useRef<object | null>(null); // like loadToken, for optimizing a selection
 
   const setOptConfig = (c: OptimizerConfig) => { setOptConfigState(c); saveOptimizerConfig(c); };
 
   useEffect(() => { checkBackend().then(setHealth); }, []);
 
-  useEffect(() => {
-    if (state.kind === 'processing') {
-      align(state.story, config.alignmentMode, config.gapRatio, config.alignContinuedMeetings)
-        .then(aligned =>
-          justifyLayers(aligned!, { blockHandling: config.blockHandling, layerStyle: config.layerWidth })
-            .then(frags => [aligned, frags] as const)
-        )
-        .then(([aligned, fragments]) => setState({ kind: 'show', story: aligned!, fragments }));
-    }
-  }, [state]);
+  // --- what is shown: a solution for the whole storyline, or one of the selection being optimized
 
-  useEffect(() => {
-    if (state.kind === 'show') {
-      setState({ kind: 'processing', story: state.story })
-    }
-  }, [config.alignmentMode, config.gapRatio, config.alignContinuedMeetings, config.blockHandling, config.layerWidth]);
+  const solutions = run.kind === 'job' && !run.job.stats?.skipped ? run.job.solutions : [];
+  const candidates: Candidate[] = loaded === null ? [] : [
+    { name: "input order", origin: 'start', crossings: loaded.crossings, master: loaded.raw },
+    ...solutions.map((s, i): Candidate => ({ ...s, name: `solution ${i + 1}`, origin: 'solver' })),
+    ...accepted,
+  ];
+  const best = bestPosition(candidates);
+  const position = view.follow ? best : Math.min(view.position, candidates.length - 1);
+  const current = candidates[position] ?? null;
 
-  /** A .master file was parsed successfully: minimize crossings (if enabled), then lay out and draw it. */
+  const selCandidates = selRun ? selectionCandidates(selRun) : [];
+  const selPosition = selRun === null ? 0
+    : selRun.view.follow ? selCandidates.length - 1 : Math.min(selRun.view.position, selCandidates.length - 1);
+
+  const shownCandidate = selRun ? selCandidates[selPosition]! : current;
+  const layoutConf = useMemo(() => layoutConfig(config), [config]);
+  const layout = useLayout(shownCandidate?.master ?? null, layoutConf, !(selRun ? selRun.view : view).follow);
+  const laid = layout.shown?.laid ?? null;
+
+  useEffect(() => { if (laid) { printMetrics(laid.story, laid.fragments); } }, [laid]);
+
+  const selection = useMemo(() => laid ? remapInteractions(rawSelection, laid.story) : rawSelection, [rawSelection, laid]);
+
+  // --- crossing minimization of the whole storyline
+
+  /** A .master file was parsed successfully: show it, and minimize its crossings (if enabled) in the background. */
   const onLoaded = (original: MasterStoryline, raw: string, fileName: string) => {
-    const loaded: Loaded = {
-      raw, original,
+    const token = {};
+    loadToken.current = token;
+    setLoaded({
+      raw,
       instance: {
         fileName,
         numCharacters: new Set(original.layers.flatMap(l => l.groups.flatMap(g => g.characters))).size,
         numLayers: original.layers.length,
       },
-    };
+      crossings: countCrossings(original),
+      names: new Map([...original.characterDescriptions].map(([id, c]) => [id, c.name.trim()])),
+      description: describeOptimizerConfig(optConfig),
+    });
+    setConfig(c => ({ ...c, alignmentMode: optConfig.initialAlignment }));
     setSelection(emptySelection);
-    resetSelOpt();
-    // the final page starts with the alignment chosen on the start page (and can change it there)
-    setConfig(c => ({ ...c, alignmentMode: optConfig.intermediateAlignment }));
-    setNames(new Map([...original.characterDescriptions].map(([id, c]) => [id, c.name.trim()])));
-    if (!optConfig.enabled) {
-      setSummary({ fileName, stats: 'disabled' });
-      setCurrentMaster(raw);
-      setState({ kind: 'processing', story: original });
-      return;
-    }
+    setAccepted([]);
+    setView(following);
+    if (!optConfig.enabled) { setRun({ kind: 'disabled' }); return; }
 
-    const options = optConfig;
-    const token = {};
-    loadTokenRef.current = token;
-    setJob(null);
-    setState(options.showIntermediate ? { kind: 'exploring', loaded, options } : { kind: 'optimizing', loaded, options });
-
-    startJob(raw, fileName, options).then(started => {
-      if (loadTokenRef.current !== token) { // cancelled while the request was underway
+    setRun({ kind: 'starting' });
+    startJob(raw, fileName, optConfig).then(started => {
+      const isCurrent = () => loadToken.current === token;
+      if (!isCurrent()) { // another file was loaded while the request was underway
         if (started.kind === 'pass') { stopJob(started.job.id); }
-        return;
+      } else if (started.kind === 'error') {
+        setRun({ kind: 'failed', msg: started.msg });
+      } else {
+        followJob(started.job, 400, isCurrent, job => setRun({ kind: 'job', job }));
       }
-      if (started.kind === 'error') {
-        setState({ kind: 'optimize-error', loaded, msg: started.msg });
-        return;
-      }
-      followJob(started.job, token, final => {
-        if (options.showIntermediate) { return; } // the page shows the outcome itself
-        if (final.status === 'done') {
-          const best = final.solutions[final.solutions.length - 1];
-          const parsed = best ? parseMaster(best.master) : null;
-          if (!parsed || parsed.kind === 'error') {
-            setState({ kind: 'optimize-error', loaded, msg: "The optimized file could not be read." });
-            return;
-          }
-          setSummary({ fileName, stats: final.stats! });
-          setCurrentMaster(best!.master);
-          setState({ kind: 'processing', story: parsed.story });
-        } else if (final.status === 'error') {
-          setState({
-            kind: 'optimize-error', loaded, msg: final.error?.msg ?? "unknown error",
-            ...(final.error?.log ? { log: final.error.log } : {}),
-          });
-        }
-      });
     });
   };
 
-  /** Poll a job until it is no longer running, keeping `job` up to date. */
-  const followJob = async (initial: JobView, token: object, onFinished: (p: JobProgress) => void) => {
-    let p: JobProgress = {
-      id: initial.id, status: initial.status, formulation: initial.formulation, timeLimit: initial.timeLimit,
-      crossingsBefore: initial.crossingsBefore, elapsed: initial.elapsed, solutions: initial.solutions,
-      stats: initial.stats, error: initial.error,
-    };
-    setJob(p);
-    let failures = 0;
-    while (p.status === 'running') {
-      await new Promise(r => setTimeout(r, 400));
-      if (loadTokenRef.current !== token) { return; }
-      const v = await pollJob(p.id, p.solutions.length);
-      if (loadTokenRef.current !== token) { return; }
-      if (!v) {
-        if (++failures >= 15) { p = { ...p, status: 'error', error: { msg: "Lost the connection to the optimization backend." } }; }
-      } else {
-        failures = 0;
-        p = { ...p, status: v.status, elapsed: v.elapsed, stats: v.stats, error: v.error, solutions: [...p.solutions, ...v.solutions] };
-      }
-      setJob(p);
-    }
-    onFinished(p);
-  };
+  const runningJob = run.kind === 'job' && run.job.status === 'running' ? run.job.id : null;
+  const runningSelJob = selRun?.job?.status === 'running' ? selRun.job.id : null;
+  const stopSolver = () => { if (runningJob) { stopJob(runningJob); } }; // polling picks up the outcome
 
-  /** Abandon the current load: stop its solver (if any) and go back to the start page. */
-  const cancel = () => {
-    if (job && job.status === 'running') { stopJob(job.id); }
-    loadTokenRef.current = null;
-    setJob(null);
-    setState({ kind: 'ready' });
-  };
-
-  /** The final page's layout mode. */
-  const finalMode = (): LayoutMode => ({ alignmentMode: config.alignmentMode, blockHandling: config.blockHandling });
-
-  /** How the intermediate solutions are drawn: the start page's alignment, no block LP without wiggle minimization. */
-  const intermediateMode = (options: OptimizerConfig): LayoutMode => ({
-    alignmentMode: options.intermediateAlignment,
-    blockHandling: intermediateBlockHandling(options, config.blockHandling),
-  });
-
-  const computeLayout = async (master: string, mode: LayoutMode = finalMode()): Promise<Laid | null> => {
-    const parsed = parseMaster(master);
-    if (parsed.kind === 'error') { return null; }
-    const aligned = await align(parsed.story, mode.alignmentMode, config.gapRatio, config.alignContinuedMeetings);
-    const fragments = await justifyLayers(aligned!, { blockHandling: mode.blockHandling, layerStyle: config.layerWidth });
-    return { story: aligned!, fragments };
-  };
-
-  /** Continue from the intermediate-solutions page with the chosen candidate. */
-  const continueWith = (loaded: Loaded, options: OptimizerConfig, c: Candidate, laid: Laid | null) => {
-    if (!job) { return; }
-    if (job.status === 'running') { stopJob(job.id); }
-    loadTokenRef.current = null;
-    const fileName = loaded.instance.fileName;
-    if (c.solution === null) {
-      setSummary({ fileName, stats: 'skipped-by-user' });
-    } else {
-      const n = job.solutions.length;
-      const isFinal = job.status === 'done' && c.position === n;
-      const note = isFinal ? undefined
-        : `solution ${c.position} of ${n}${job.status === 'done' ? "" : ", solver stopped early"}`;
-      const stats: OptimizationStats = {
-        ...(isFinal && job.stats ? job.stats : { formulation: job.formulation }),
-        crossingsBefore: job.crossingsBefore,
-        crossingsAfter: c.crossings,
-        wallTime: job.elapsed,
-        ...(note ? { note } : {}),
-      };
-      setSummary({ fileName, stats });
-    }
-    setCurrentMaster(c.master);
-    // the drawing from the browsing page can only be reused if it was laid out like the final page would
-    const inter = intermediateMode(options), fin = finalMode();
-    if (laid && inter.alignmentMode === fin.alignmentMode && inter.blockHandling === fin.blockHandling) {
-      setState({ kind: 'show', story: laid.story, fragments: laid.fragments });
-    } else {
-      const parsed = parseMaster(c.master);
-      setState({ kind: 'processing', story: parsed.kind === 'pass' ? parsed.story : loaded.original });
-    }
-  };
+  // the solver should not keep running when the page is closed or reloaded
+  useEffect(() => {
+    const stop = () => [runningJob, runningSelJob].forEach(id => { if (id) { stopJob(id); } });
+    window.addEventListener('pagehide', stop);
+    return () => window.removeEventListener('pagehide', stop);
+  }, [runningJob, runningSelJob]);
 
   const loadAnother = () => {
-    setSummary(null);
+    stopSolver();
+    closeSelectionRun();
+    loadToken.current = null;
+    setLoaded(null);
+    setRun({ kind: 'disabled' });
     setSelection(emptySelection);
-    resetSelOpt();
-    setState({ kind: 'ready' });
   };
 
-  function resetSelOpt() {
-    if (selOpt?.kind === 'running') { selOpt.controller.abort(); }
-    setSelOpt(null);
-  }
+  // --- optimizing a selection
+
+  const updateSelRun = (token: object, f: (r: SelectionRun) => SelectionRun) =>
+    setSelRun(r => r && r.token === token ? f(r) : r);
 
   /** Re-optimize the layers of the selection (plus margin) with priority on the selected characters. */
-  const runSelectionOptimization = async () => {
-    if (state.kind !== 'show' || currentMaster === null || selection.span === null || selOpt?.kind === 'running') { return; }
-    const shown: Drawn = { story: state.story, fragments: state.fragments };
-    const master = currentMaster;
-    const controller = new AbortController();
-    setSelOpt({ kind: 'running', startedAt: Date.now(), controller });
-    try {
-      const r = await optimizeSelection({
-        master, characters: selectedCharacters(selection, shown.story), span: selection.span,
-        margin: optConfig.selectionMargin, weight: optConfig.selectionWeight, timeLimit: SELECTION_TIME_LIMIT,
-        seed: optConfig.seed,
-      }, controller.signal);
-      if (controller.signal.aborted) { return; }
-      if (r.kind === 'error') { setSelOpt({ kind: 'error', msg: r.msg, ...(r.log ? { log: r.log } : {}) }); return; }
-      const laid = await computeLayout(r.result.master);
-      if (controller.signal.aborted) { return; }
-      if (!laid) { setSelOpt({ kind: 'error', msg: "the optimized file could not be read" }); return; }
-      setSelection(s => remapInteractions(s, laid.story));
-      setSelOpt({ kind: 'preview', result: r.result, previous: shown, previousMaster: master });
-      setCurrentMaster(r.result.master);
-      setState({ kind: 'show', story: laid.story, fragments: laid.fragments });
-    } catch {
-      // cancelled
-    }
+  const optimizeSelection = () => {
+    if (!laid || !current || selection.span === null || selRun || isSolving(run)) { return; }
+    const token = {};
+    selToken.current = token;
+    setSelRun({ token, base: current, job: null, error: null, view: following });
+    setView({ position, follow: false });
+    startSelectionJob({
+      master: current.master, characters: selectedCharacters(selection, laid.story), span: selection.span,
+      margin: optConfig.selectionMargin, weight: optConfig.selectionWeight, timeLimit: SELECTION_TIME_LIMIT,
+      seed: optConfig.seed,
+    }).then(started => {
+      const isCurrent = () => selToken.current === token;
+      if (!isCurrent()) {
+        if (started.kind === 'pass') { stopJob(started.job.id); }
+      } else if (started.kind === 'error') {
+        updateSelRun(token, r => ({ ...r, error: started.msg }));
+      } else {
+        followJob(started.job, 200, isCurrent, job => updateSelRun(token, r => ({ ...r, job })));
+      }
+    });
   };
 
-  const acceptSelectionOptimization = (result: SelectionOptimization) => {
-    setSummary(s => s && typeof s.stats === 'object'
-      ? { ...s, stats: { ...s.stats, crossingsAfter: result.after.total, note: "selection re-optimized" } }
-      : s);
-    setSelOpt(null);
+  const closeSelectionRun = () => {
+    if (runningSelJob) { stopJob(runningSelJob); }
+    selToken.current = null;
+    setSelRun(null);
   };
 
-  const revertSelectionOptimization = (previous: Drawn, previousMaster: string) => {
-    setSelection(s => remapInteractions(s, previous.story));
-    setCurrentMaster(previousMaster);
-    setState({ kind: 'show', story: previous.story, fragments: previous.fragments });
-    setSelOpt(null);
+  /** Continue with the shown improvement; it is added to the solutions of the whole storyline. */
+  const acceptSelectionResult = () => {
+    if (!selRun || selPosition === 0) { return; }
+    const { crossings, master } = selCandidates[selPosition]!;
+    const n = accepted.length + 1;
+    setAccepted([...accepted, { name: `selection result ${n} (from ${selRun.base.name.replace(/ \(.*/, "")})`, origin: 'selection', crossings, master }]);
+    setView({ position: candidates.length, follow: false });
+    closeSelectionRun();
   };
 
-  if (state.kind === 'ready' || state.kind === 'optimizing' || state.kind === 'optimize-error') {
+  // --- moving through the solutions
+
+  const selectPosition = (p: number) => setView({ position: p, follow: false });
+
+  /** Do not replace the drawing while the user is selecting something in it. */
+  const pauseFollowing = useRef(() => { });
+  pauseFollowing.current = () => {
+    if (runningJob && view.follow) { setView({ position, follow: false }); }
+    if (selRun?.view.follow) { setSelRun({ ...selRun, view: { position: selPosition, follow: false } }); }
+  };
+  const onSelectStart = useCallback(() => pauseFollowing.current(), []);
+
+  if (loaded === null || current === null) {
     return <React.Fragment>
       <OptimizerSettings config={optConfig} setConfig={setOptConfig} health={health} />
       <SelectFile handler={masterFilesWithSource(onLoaded)} />
-      {state.kind === 'optimizing'
-        ? <OptimizingDialog kind="optimizing" instance={state.loaded.instance}
-          description={describeOptimizerConfig(state.options)} timeout={state.options.timeout} onCancel={cancel}
-          {...(job && job.solutions.length
-            ? { progress: `best so far: ${job.solutions[job.solutions.length - 1]!.crossings} crossings (${job.solutions.length} solution${job.solutions.length === 1 ? "" : "s"})` }
-            : {})} />
-        : state.kind === 'optimize-error'
-          ? <OptimizingDialog kind="error" instance={state.loaded.instance} msg={state.msg}
-            {...(state.log ? { log: state.log } : {})}
-            onBack={() => setState({ kind: 'ready' })}
-            onShowUnoptimized={() => {
-              setSummary({ fileName: state.loaded.instance.fileName, stats: 'skipped-by-user' });
-              setCurrentMaster(state.loaded.raw);
-              setState({ kind: 'processing', story: state.loaded.original });
-            }} />
-          : ""}
     </React.Fragment>;
-  } if (state.kind === 'exploring') {
-    if (!job) {
-      return <p {...{ className: "explore-hint" }} style={{ margin: "1ex" }}>starting the solver…</p>;
-    }
-    const { loaded, options } = state;
-    const mode = intermediateMode(options);
-    return <ExploreSolutions instance={loaded.instance} job={job} inputMaster={loaded.raw}
-      layout={master => computeLayout(master, mode)} oneDistance={config.oneDistance}
-      drawing={mode.alignmentMode === 'strict-center'
-        ? "drawn centered, without wiggle minimization"
-        : `drawn with ${alignmentLabels[mode.alignmentMode]} alignment`}
-      onStop={() => stopJob(job.id)} onBack={cancel}
-      onContinue={(c, laid) => continueWith(loaded, options, c, laid)} />;
-  } if (state.kind === 'show') {
-    printMetrics(state.story, state.fragments);
-    return <React.Fragment>
-      {summary ? <OptimizationSummary fileName={summary.fileName} stats={summary.stats} onLoadAnother={loadAnother} /> : ""}
-      <SettingsComponent config={config} setConfig={setConfig} />
-      <SelectionToolbar tool={selectionTool} setTool={setSelectionTool} target={selectionTarget}
-        setTarget={setSelectionTarget} selection={selection} setSelection={setSelection} />
-      <SelectionOptimizerBar weight={optConfig.selectionWeight} setWeight={w => setOptConfig({ ...optConfig, selectionWeight: w })}
-        margin={optConfig.selectionMargin} setMargin={m => setOptConfig({ ...optConfig, selectionMargin: m })}
-        span={selection.span} layerTitle={l => state.story.layers[l]?.layerDescription ?? `${l}`}
-        numCharacters={selectedCharacters(selection, state.story).length}
-        busy={selOpt !== null && selOpt.kind !== 'error'} onOptimize={runSelectionOptimization} />
-      <StorylineComponent fragments={state.fragments} oneDistance={config.oneDistance}
-        selection={selection} onSelectionChange={setSelection} tool={selectionTool} target={selectionTarget} />
-      <SelectionDetails selection={selection} story={state.story} names={names} />
-      {selOpt === null ? ""
-        : selOpt.kind === 'running'
-          ? <SelectionOptimizerPanel state={{ kind: 'running', startedAt: selOpt.startedAt, cancel: resetSelOpt }} />
-          : selOpt.kind === 'error'
-            ? <SelectionOptimizerPanel state={{ kind: 'error', msg: selOpt.msg, ...(selOpt.log ? { log: selOpt.log } : {}), dismiss: () => setSelOpt(null) }} />
-            : <SelectionOptimizerPanel state={{
-              kind: 'preview', result: selOpt.result,
-              accept: () => acceptSelectionOptimization(selOpt.result),
-              revert: () => revertSelectionOptimization(selOpt.previous, selOpt.previousMaster),
-            }} />}
-    </React.Fragment>
-  } else {
-    return "";
   }
+
+  const solving = isSolving(run);
+  const failure = run.kind === 'failed' ? { msg: run.msg } : run.kind === 'job' ? run.job.error : null;
+  return <React.Fragment>
+    <OptimizationSummary instance={loaded.instance} run={run} description={loaded.description}
+      before={loaded.crossings} shown={shownCandidate!.crossings} onLoadAnother={loadAnother} />
+    {failure ? <OptimizationError msg={`Crossing minimization failed: ${failure.msg}`} {...(failure.log ? { log: failure.log } : {})} /> : ""}
+    <SettingsComponent config={config} setConfig={setConfig} />
+
+    {selRun
+      ? <SelectionBrowser run={selRun} candidates={selCandidates} position={selPosition}
+        onSelect={p => setSelRun({ ...selRun, view: { position: p, follow: false } })}
+        onStop={() => { if (runningSelJob) { stopJob(runningSelJob); } }}
+        onUse={acceptSelectionResult} onDiscard={closeSelectionRun} />
+      : solving || candidates.length > 1
+        ? <SolutionBrowser title="solutions" candidates={candidates} position={position} onSelect={selectPosition}
+          label={<React.Fragment>
+            <strong>{current.name}</strong>{current.origin === 'solver' ? ` of ${solutions.length}` : ""} · {current.crossings} crossings
+            {current.foundAt !== undefined ? ` · found after ${fmtTime(current.foundAt)}` : ""}
+            {current.crossings === candidates[best]!.crossings && candidates.length > 1 ? ` · best${solving ? " so far" : ""}` : ""}
+          </React.Fragment>}>
+          {solving && candidates.length === 1 ? <span {...cls("explore-hint")}>waiting for Gurobi's first solution…</span>
+            : solving && view.follow ? <span {...cls("explore-hint")}>following the best solution</span> : ""}
+          {solving && !view.follow ? <button onClick={() => setView(following)}
+            title="show every better solution as soon as it is found">Follow the best solution</button> : ""}
+          {runningJob ? <button onClick={stopSolver} title="keeps the solutions found so far">Stop solver</button> : ""}
+        </SolutionBrowser>
+        : ""}
+
+    <SelectionToolbar tool={selectionTool} setTool={setSelectionTool} target={selectionTarget}
+      setTarget={setSelectionTarget} selection={selection} setSelection={setSelection} />
+    <SelectionOptimizerBar weight={optConfig.selectionWeight} setWeight={w => setOptConfig({ ...optConfig, selectionWeight: w })}
+      margin={optConfig.selectionMargin} setMargin={m => setOptConfig({ ...optConfig, selectionMargin: m })}
+      span={selection.span} layerTitle={l => laid?.story.layers[l]?.layerDescription ?? `${l}`}
+      numCharacters={laid ? selectedCharacters(selection, laid.story).length : 0}
+      solving={solving} busy={selRun !== null} onStopSolver={stopSolver} onOptimize={optimizeSelection} />
+
+    {layout.error !== null ? <OptimizationError msg={`${shownCandidate!.name} could not be laid out with the current settings${laid ? "; the drawing below is the previous one" : ""}. `
+      + `Try a different alignment. (${layout.error})`} /> : ""}
+    <div {...cls("drawing", { "drawing-outdated": layout.computing || layout.error !== null })}>
+      {layout.computing ? <span {...cls("drawing-label")}><FontAwesomeIcon icon={faSpinner} spin /> computing layout…</span> : ""}
+      {laid ? <StorylineComponent fragments={laid.fragments} oneDistance={config.oneDistance} selection={selection}
+        onSelectionChange={setSelection} tool={selectionTool} target={selectionTarget} onSelectStart={onSelectStart} /> : ""}
+    </div>
+    {laid ? <SelectionDetails selection={selection} story={laid.story} names={loaded.names} /> : ""}
+  </React.Fragment>;
 }

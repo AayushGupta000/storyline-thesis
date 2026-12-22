@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+.opt-summary button {
+  font-size: medium;
+  padding: 3px 12px;
+  border: 1px solid #808080;
+  border-radius: 1ex;
+  background-color: white;
+  cursor: pointer;
+}
+
+.opt-summary button:hover {
+  background-color: #eee;
+}
+
+.opt-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1ex;
+  margin: 1ex;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background-color: #f3f3f3;
+  font-size: medium;
+}
+
+.opt-summary-right {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1ex;
+}
+
+.opt-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.8ex;
+  padding: 1px 10px;
+  border-radius: 1ex;
+  background-color: #e6e6e6;
+}
+
+.opt-status-done { background-color: var(--pk-light-green); }
+.opt-status-error { background-color: var(--pk-light-red); }
+
+.opt-error {
+  margin: 1ex;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background-color: var(--pk-light-red);
+  font-size: medium;
+}
+
+.opt-error pre {
+  max-height: 160px;
+  overflow: auto;
+  font-size: x-small;
+  white-space: pre-wrap;
+}

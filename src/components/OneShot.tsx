@@ -5,7 +5,8 @@
 import React, { useState } from "react";
 import { Storyline, WithAlignedGroups, WithLayerDescriptions } from "../model/Storyline";
 import { DrawingFrag, justifyLayers } from "../model/Justify";
-import { parseMaster, SelectFile } from "./StorylineFromFile";
+import { SelectFile } from "./StorylineFromFile";
+import { parseMaster } from "../io/sgb";
 import { fakeAlign } from "../model/Align";
 import { printMetrics } from "../model/Metrics";
 import { StorylineComponent } from "./StorylineComponent";

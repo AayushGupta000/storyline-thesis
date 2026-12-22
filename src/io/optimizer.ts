@@ -13,13 +13,12 @@ export type OptimizationStats = {
   solverCrossings?: number | null,
   lowerBound?: number | null,
   gap?: number | null,
+  optimal?: boolean,
   timedOut?: boolean,
   solverTime?: number | null,
   wallTime?: number,
   numCharacters?: number,
   numSolverLayers?: number,
-  /** replaces the optimal/gap remark in the summary bar, e.g. for a hand-picked intermediate solution */
-  note?: string,
 };
 
 export type OptimizationResult =
@@ -48,6 +47,9 @@ export type SolutionEntry = {
   /** crossings of the drawn ordering (recounted; Gurobi's objective may overstate it for heuristic solutions) */
   crossings: number,
   objective: number | null,
+  /** selection jobs only: crossings of the selection, and all crossings that the job can change */
+  selected?: number,
+  local?: number,
   /** seconds after the job started */
   foundAt: number,
   master: string,
@@ -62,6 +64,9 @@ export type JobView = {
   formulation: string,
   timeLimit: number,
   crossingsBefore: number,
+  /** selection jobs only, see SolutionEntry */
+  selectedBefore?: number,
+  localBefore?: number,
   elapsed: number,
   totalSolutions: number,
   solutions: SolutionEntry[],
@@ -71,14 +76,10 @@ export type JobView = {
 
 export type JobStart = { kind: 'pass', job: JobView } | { kind: 'error', msg: string };
 
-export const startJob = async (master: string, fileName: string, options: OptimizerConfig): Promise<JobStart> => {
+const start = async (url: string, body: object): Promise<JobStart> => {
   let resp: Response;
   try {
-    resp = await fetch("api/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ master, fileName, options }),
-    });
+    resp = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   } catch {
     return { kind: 'error', msg: "Could not reach the optimization backend. Is it running (npm run serve)?" };
   }
@@ -90,8 +91,27 @@ export const startJob = async (master: string, fileName: string, options: Optimi
   }
 };
 
-/** Poll a job; `from` = number of solutions already received (only newer ones are sent). */
-export const pollJob = async (id: string, from: number): Promise<JobView | null> => {
+/** Minimize the crossings of a whole storyline. */
+export const startJob = (master: string, fileName: string, options: OptimizerConfig) =>
+  start("api/jobs", { master, fileName, options });
+
+export type SelectionRequest = {
+  master: string,
+  characters: string[],
+  span: readonly [number, number],
+  margin: number,
+  weight: '1' | '3' | '10' | 'strict',
+  timeLimit: number,
+  /** Gurobi random seed (the one chosen on the start page) */
+  seed: number,
+};
+
+/** Re-optimize a window of layers around a selection; its solutions improve the weighted objective step by step. */
+export const startSelectionJob = (req: SelectionRequest) =>
+  start("api/selection-jobs", { ...req, weight: req.weight === 'strict' ? 'strict' : Number(req.weight) });
+
+/** Ask for the state of a job; `from` = number of solutions already received (only newer ones are sent). */
+const pollJob = async (id: string, from: number): Promise<JobView | null> => {
   try {
     const resp = await fetch(`api/jobs/${id}?from=${from}`, { cache: "no-store" });
     const json = await resp.json();
@@ -101,9 +121,32 @@ export const pollJob = async (id: string, from: number): Promise<JobView | null>
   }
 };
 
+/**
+ * Poll a job until it is no longer running. `onUpdate` gets the job with all solutions found so far;
+ * once `isCurrent` returns false, polling ends without further updates.
+ */
+export const followJob = async (initial: JobView, intervalMs: number, isCurrent: () => boolean, onUpdate: (job: JobView) => void) => {
+  let job = initial;
+  let failures = 0;
+  onUpdate(job);
+  while (job.status === 'running') {
+    await new Promise(r => setTimeout(r, intervalMs));
+    if (!isCurrent()) { return; }
+    const news = await pollJob(job.id, job.solutions.length);
+    if (!isCurrent()) { return; }
+    if (news) {
+      failures = 0;
+      job = { ...news, solutions: [...job.solutions, ...news.solutions] };
+    } else if (++failures * intervalMs >= 6000) {
+      job = { ...job, status: 'error', error: { msg: "Lost the connection to the optimization backend." } };
+    }
+    onUpdate(job);
+  }
+};
+
 /** Stop the solver; the solutions found so far stay available. */
 export const stopJob = async (id: string) => {
-  try { await fetch(`api/jobs/${id}`, { method: "DELETE" }); } catch { /* backend gone: nothing to stop */ }
+  try { await fetch(`api/jobs/${id}`, { method: "DELETE", keepalive: true /* also while leaving the page */ }); } catch { /* backend gone: nothing to stop */ }
 };
 
 export const optimizeCrossings = async (
@@ -127,49 +170,4 @@ export const optimizeCrossings = async (
   return json.ok
     ? { kind: 'pass', master: json.master, stats: json.stats }
     : { kind: 'error', msg: json.error ?? "unknown error", ...(json.log ? { log: json.log } : {}) };
-};
-
-// --- selection-priority optimization (a window of layers around the selection) -----------
-
-export type CrossingCounts = { total: number, selected: number };
-
-export type SelectionOptimization = {
-  master: string,
-  before: CrossingCounts,
-  after: CrossingCounts,
-  /** 'time-limit': the best layout found in time (never worse than the input under the weighted objective) */
-  status: 'optimal' | 'time-limit' | 'other',
-  wallTime: number,
-  window: { span: [number, number], free: [number, number], masterSpan: [number, number], margin: number, W: number },
-};
-
-export type SelectionOptimizationRequest = {
-  master: string,
-  characters: string[],
-  span: readonly [number, number],
-  margin: number,
-  weight: '1' | '3' | '10' | 'strict',
-  timeLimit: number,
-  /** Gurobi random seed (the one chosen on the start page) */
-  seed: number,
-};
-
-/** Re-optimize a window of layers; rejects with an AbortError when `signal` fires. */
-export const optimizeSelection = async (req: SelectionOptimizationRequest, signal: AbortSignal):
-  Promise<{ kind: 'pass', result: SelectionOptimization } | { kind: 'error', msg: string, log?: string }> => {
-  let resp: Response;
-  try {
-    resp = await fetch("api/optimize-selection", {
-      method: "POST", headers: { "Content-Type": "application/json" }, signal,
-      body: JSON.stringify({ ...req, weight: req.weight === 'strict' ? 'strict' : Number(req.weight) }),
-    });
-  } catch (err) {
-    if (signal.aborted) { throw err; }
-    return { kind: 'error', msg: "backend not reachable (start it with: npm run serve)" };
-  }
-  const json = await resp.json().catch(() => null);
-  if (!json || !json.ok) {
-    return { kind: 'error', msg: json?.error ?? `backend answered ${resp.status}`, ...(json?.log ? { log: json.log } : {}) };
-  }
-  return { kind: 'pass', result: json as SelectionOptimization };
 };
