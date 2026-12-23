@@ -29,6 +29,9 @@ export const parseInteractionKey = (key: string) => {
 
 export const isEmptySelection = (s: Selection) => s.characters.size === 0 && s.interactions.size === 0;
 
+/** What dragging the selection up or down changes. */
+export type DragMode = 'order' | 'position';
+
 export type SelectionTool = 'off' | 'box' | 'lasso';
 export type SelectionTarget = 'characters' | 'interactions' | 'both';
 export type SelectionCombine = 'replace' | 'add' | 'subtract';

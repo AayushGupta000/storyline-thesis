@@ -43,6 +43,13 @@
   color: #555;
 }
 
+/* stays together when the toolbar wraps */
+.selection-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 1ex;
+}
+
 .selection-summary {
   color: #333;
   /* fixed width so a changing count never re-wraps the toolbar and shifts the drawing */

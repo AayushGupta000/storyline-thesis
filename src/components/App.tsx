@@ -18,10 +18,11 @@ import { OptimizerSettings } from "./OptimizerSettings";
 import { fmtTime, InstanceInfo, isSolving, MainRun, OptimizationError, OptimizationSummary } from "./OptimizationSummary";
 import { Candidate, SolutionBrowser, View } from "./SolutionBrowser";
 import { SelectionDetails, SelectionToolbar } from "./SelectionToolbar";
-import { emptySelection, interactionKey, parseInteractionKey, Selection, SelectionTarget, SelectionTool } from "../model/Selection";
+import { DragMode, emptySelection, interactionKey, parseInteractionKey, Selection, SelectionTarget, SelectionTool } from "../model/Selection";
 import { SelectionBrowser, selectionCandidates, SelectionOptimizerBar, SelectionRun } from "./SelectionOptimizer";
 import { LayerShifts, noShifts } from "../model/LayerPlacement";
 import { applyOrders, Orders } from "../model/Reorder";
+import { addPositions, noPositions, Positions } from "../model/Position";
 import { useLayout } from "./useLayout";
 import { cls } from "../model/Utils";
 import { CharacterColors } from "./CharacterPopup";
@@ -83,6 +84,9 @@ export const App = () => {
 
   const [layerShifts, setLayerShifts] = useState<LayerShifts>(noShifts); // layers moved by hand
 
+  const [positions, setPositions] = useState<Positions>(noPositions); // groups moved up or down by hand
+  const [dragMode, setDragMode] = useState<DragMode>('order');
+
   const [colors, setColors] = useState<CharacterColors>(new Map());
   const setColor = useCallback((char: string, color: string) => setColors(cs => new Map(cs).set(char, color)), []);
 
@@ -113,7 +117,7 @@ export const App = () => {
     : selRun.view.follow ? selCandidates.length - 1 : Math.min(selRun.view.position, selCandidates.length - 1);
 
   const shownCandidate = selRun ? selCandidates[selPosition]! : current;
-  const layoutConf = useMemo(() => layoutConfig(config), [config]);
+  const layoutConf = useMemo(() => layoutConfig(config, positions), [config, positions]);
   const layout = useLayout(shownCandidate?.master ?? null, layoutConf, !(selRun ? selRun.view : view).follow);
   const laid = layout.shown?.laid ?? null;
 
@@ -141,6 +145,7 @@ export const App = () => {
     setConfig(c => ({ ...c, alignmentMode: optConfig.initialAlignment }));
     setSelection(emptySelection);
     setLayerShifts(noShifts);
+    setPositions(noPositions);
     setColors(new Map());
     setAccepted([]);
     setView(following);
@@ -244,6 +249,11 @@ export const App = () => {
     addCandidate("manual edit", 'manual', current, countCrossings(parsed.story), master);
   };
 
+  // --- changing positions by hand, for every solution in which these layers are ordered like this
+
+  const place = useCallback((added: Positions) => setPositions(p => addPositions(p, added)), []);
+  const canPlace = !layout.computing && layout.error === null;
+
   // --- moving through the solutions
 
   const selectPosition = (p: number) => setView({ position: p, follow: false });
@@ -293,7 +303,9 @@ export const App = () => {
 
     <SelectionToolbar tool={selectionTool} setTool={setSelectionTool} target={selectionTarget}
       setTarget={setSelectionTarget} selection={selection} setSelection={setSelection}
-      layersMoved={layerShifts.size > 0} onResetLayers={() => setLayerShifts(noShifts)} />
+      layersMoved={layerShifts.size > 0} onResetLayers={() => setLayerShifts(noShifts)}
+      dragMode={dragMode} setDragMode={setDragMode}
+      positionsChanged={Object.keys(positions).length > 0} onResetPositions={() => setPositions(noPositions)} />
     <SelectionOptimizerBar weight={optConfig.selectionWeight} setWeight={w => setOptConfig({ ...optConfig, selectionWeight: w })}
       margin={optConfig.selectionMargin} setMargin={m => setOptConfig({ ...optConfig, selectionMargin: m })}
       span={selection.span} layerTitle={l => laid?.story.layers[l]?.layerDescription ?? `${l}`}
@@ -307,7 +319,8 @@ export const App = () => {
       {laid ? <StorylineComponent fragments={laid.fragments} oneDistance={config.oneDistance} selection={selection}
         onSelectionChange={setSelection} tool={selectionTool} target={selectionTarget} onDragStart={onDragStart}
         layerShifts={layerShifts} onLayerShiftsChange={setLayerShifts}
-        story={laid.story} onReorder={canMove ? reorder : undefined} moveBlocked={moveBlocked} outdated={layout.computing}
+        story={laid.story} auto={laid.auto} dragMode={dragMode} onReorder={canMove ? reorder : undefined}
+        onPlace={canPlace ? place : undefined} moveBlocked={moveBlocked} outdated={layout.computing}
         names={loaded.names} colors={colors} onColorChange={setColor} /> : ""}
     </div>
     {laid ? <SelectionDetails selection={selection} story={laid.story} names={loaded.names} /> : ""}

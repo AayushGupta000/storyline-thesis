@@ -3,7 +3,7 @@
 import React from "react";
 import { cls } from "../model/Utils";
 import { SelectButton } from "./InputWidgets";
-import { emptySelection, isEmptySelection, parseInteractionKey, Selection, SelectionTarget, SelectionTool } from "../model/Selection";
+import { DragMode, emptySelection, isEmptySelection, parseInteractionKey, Selection, SelectionTarget, SelectionTool } from "../model/Selection";
 import { Storyline, WithAlignedGroups, WithLayerDescriptions } from "../model/Storyline";
 import "./Selection.css";
 
@@ -13,12 +13,17 @@ type Props = {
   selection: Selection, setSelection: (s: Selection) => void,
   story: Storyline<WithAlignedGroups, WithLayerDescriptions>,
   names: ReadonlyMap<string, string>,
+  dragMode: DragMode, setDragMode: (m: DragMode) => void,
   layersMoved: boolean, onResetLayers: () => void,
+  positionsChanged: boolean, onResetPositions: () => void,
 };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-export const SelectionToolbar = ({ tool, setTool, target, setTarget, selection, setSelection, layersMoved, onResetLayers }:
+export const SelectionToolbar = ({
+  tool, setTool, target, setTarget, selection, setSelection, dragMode, setDragMode,
+  layersMoved, onResetLayers, positionsChanged, onResetPositions,
+}:
   Omit<Props, 'story' | 'names'>) =>
   <div {...cls("selection-toolbar")}>
     <span {...cls("selection-toolbar-label")}>select</span>
@@ -31,10 +36,16 @@ export const SelectionToolbar = ({ tool, setTool, target, setTarget, selection, 
     </span>
     <button disabled={isEmptySelection(selection)} onClick={() => setSelection(emptySelection)}>clear</button>
     <button disabled={!layersMoved} onClick={onResetLayers} title="undo moving layers by their gray lines">reset layers</button>
+    <div {...cls("selection-toolbar-group")}>
+      <span {...cls("selection-toolbar-label")}>dragging changes</span>
+      <SelectButton<DragMode> value={dragMode} labels={{ order: "order", position: "position" }} setValue={setDragMode} />
+    </div>
+    <button disabled={!positionsChanged} onClick={onResetPositions}
+      title="move everything back up or down to its automatic position">reset positions</button>
     {tool !== 'off'
       ? <span {...cls("selection-hint", "selection-tool-hint")}>
         {isEmptySelection(selection) ? "click a line or interaction, or drag on the drawing, to select"
-          : "drag selected lines or interactions up or down to reorder · click or drag elsewhere to select again"}
+          : `drag selected lines or interactions up or down to ${dragMode === 'order' ? "reorder" : "move them, keeping the order"} · click or drag elsewhere to select again`}
         {" · shift adds · alt/ctrl removes · esc clears"}
       </span> : ""}
   </div>;

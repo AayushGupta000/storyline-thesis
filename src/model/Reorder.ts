@@ -288,12 +288,12 @@ export const planReordering = (story: Story, moved: MovedOn, grab: Grab, target:
 };
 
 /**
- * The drawing with the provisional y-coordinates of a reordering. Only for showing it while dragging: nothing
+ * The drawing with the y-coordinates of `story`, which differ on the `changed` layers. Only for showing it while dragging: nothing
  * moves horizontally, and the changed curves are plain S-curves that may touch each other.
  */
-export const previewFragments = (frags: DrawingFrag[], { orders, story }: Reordering): DrawingFrag[] => {
+export const previewFragments = (frags: DrawingFrag[], { changed, story }: { changed: ReadonlySet<number>, story: Story }): DrawingFrag[] => {
   const ys = new Map<number, Map<string, number>>();
-  orders.forEach((_0, t) => ys.set(t, new Map(
+  changed.forEach(t => ys.set(t, new Map(
     story.layers[t]!.groups.flatMap(g => g.charactersOrdered.map((c, i) => [c, g.atY + i] as const)))));
 
   return frags.map(f => matchByKind<DrawingFrag, DrawingFrag['kind'], DrawingFrag>(f, {

@@ -86,6 +86,15 @@ NarratiViz ILP
 > within its group.  While dragging, a preview and the change in crossings are shown;
 > dropping adds a "manual edit" to the solutions and lays it out again.  Available when no
 > solver is running.
+>
+> **Change positions by hand** (`src/model/Position.ts`): with "dragging changes" set to
+> *position*, dragging the selection moves it up or down without changing the order.
+> Groups move as a whole on all layers that take part and push their neighbours along,
+> keeping the minimum gaps; everything else keeps its y-coordinate.  Close to a position
+> that makes the grabbed line straight, or to the automatic one, it snaps to it.  The
+> distances from the automatic positions are kept per layer and order: they apply to every
+> solution in which the layer is ordered like this, and a layer with a new order is
+> placed automatically.  "reset positions" undoes all of them.
 
 NarratiViz
 ----------
