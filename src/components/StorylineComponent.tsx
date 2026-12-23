@@ -8,6 +8,7 @@ import {
   combineSelection, curveHit, emptySelection, interactionKey, isEmptySelection, LayerExtent, LayerSpan, layersUnder, parseInteractionKey, Pt, Region,
   regionBBox, Sampled, Selection, SelectionCombine, SelectionTarget, SelectionTool, shapeHit,
 } from "../model/Selection";
+import { CharacterColors, CharacterPopup, defaultColor, PopupPosition, popupPosition } from "./CharacterPopup";
 import "./Selection.css";
 import { LayerShifts, noShifts, PlacedLayer, placeLayers } from "../model/LayerPlacement";
 import { Grab, movedOn, moveTarget, Orders, planReordering, previewFragments, Reordering } from "../model/Reorder";
@@ -56,7 +57,13 @@ type Props = {
   moveBlocked?: string | null,
   /** a new layout is being computed, `fragments` still shows the previous one */
   outdated?: boolean,
+  names?: ReadonlyMap<string, string>,
+  colors?: CharacterColors,
+  /** clicking a character opens a popup with its name and color only if this is given */
+  onColorChange?: (char: string, color: string) => void,
 };
+
+const noColors: CharacterColors = new Map();
 
 type Drag = { region: Region, base: Selection, combine: SelectionCombine, startClient: Pt, moved: boolean };
 
@@ -88,6 +95,7 @@ const padX = 10, padY = 20;
 const StorylineDrawing = ({
   fragments: layoutFragments, oneDistance, selection = emptySelection, onSelectionChange, tool = 'off', target = 'both',
   onDragStart, layerShifts = noShifts, onLayerShiftsChange, story, onReorder, moveBlocked = null, outdated = false,
+  names, colors = noColors, onColorChange,
 }: Props) => {
   const layerDragRef = useRef<LayerDrag | null>(null);
   // while a layer is being moved: the shifts so far, and the width of the drawing before
@@ -112,6 +120,8 @@ const StorylineDrawing = ({
   const [hovered, setHovered] = useState(false); // the pointer is over something that would be dragged
   const moveDragRef = useRef<MoveDrag | null>(null);
   const [moveDraft, setMoveDraft] = useState<MoveDraft | null>(null);
+  const [popup, setPopup] = useState<{ char: string, position: PopupPosition } | null>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
   const extents = useMemo(() => layerExtents(fragments, oneDistance), [fragments, oneDistance]);
 
   // geometry changes with every new layout -> resample lazily on the next selection
@@ -128,9 +138,19 @@ const StorylineDrawing = ({
     if (moveDragRef.current) { moveDragRef.current = null; setMoveDraft(null); }
   }, [layoutFragments, movable, canReorder]);
 
+  // the popup belongs to a place in the drawing: close it when that changes, or when something else is pressed
+  useEffect(() => setPopup(null), [fragments, oneDistance, active]);
+  useEffect(() => {
+    if (!popup) { return; }
+    const onDown = (ev: PointerEvent) => { if (!popupRef.current?.contains(ev.target as Node)) { setPopup(null); } };
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
+  }, [popup]);
+
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key !== 'Escape') { return; }
+      if (popup) { setPopup(null); return; }
       if (layerDragRef.current) { layerDragRef.current = null; setLayerDraft(null); return; }
       if (moveDragRef.current) { moveDragRef.current = null; setMoveDraft(null); return; }
       if (!active) { return; }
@@ -139,7 +159,7 @@ const StorylineDrawing = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active, onSelectionChange]);
+  }, [active, onSelectionChange, popup]);
 
   const toSvg = (ev: React.PointerEvent): Pt => {
     const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(svgRef.current!.getScreenCTM()!.inverse());
@@ -194,8 +214,17 @@ const StorylineDrawing = ({
     return { characters: new Set([id]), interactions: new Set(), span: layersUnder(extents, p[0], p[0]) };
   };
 
-  const onClick = (p: Pt, combine: SelectionCombine) => {
+  const openPopup = (char: string, ev: React.PointerEvent) => {
+    const container = svgRef.current!.parentElement!;
+    const position = popupPosition(ev.clientX, ev.clientY,
+      container.parentElement!.getBoundingClientRect(), container.getBoundingClientRect());
+    setPopup({ char, position });
+  };
+
+  const onClick = (p: Pt, combine: SelectionCombine, ev: React.PointerEvent) => {
     const clicked = clickedAt(p);
+    const [char] = clicked.characters;
+    if (char !== undefined && combine === 'replace' && onColorChange) { onDragStart?.(); openPopup(char, ev); }
     if (isEmptySelection(clicked)) { // next to everything: clear the selection
       if (combine === 'replace') { onSelectionChange!(emptySelection); }
       return;
@@ -302,11 +331,11 @@ const StorylineDrawing = ({
     setDragRegion(null);
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (ev: React.PointerEvent) => {
     if (moveDragRef.current) {
       const { moved, start } = moveDragRef.current;
       moveDragRef.current = null;
-      if (!moved) { onClick(start, 'replace'); return; } // may be closer to something that is not selected
+      if (!moved) { onClick(start, 'replace', ev); return; } // may be closer to something that is not selected
       setMoveDraft(d => d?.plan ? { ...d, dropped: true } : null);
       if (moveDraft?.plan) { setHovered(false); onReorder?.(moveDraft.plan.orders); }
       return;
@@ -315,7 +344,7 @@ const StorylineDrawing = ({
     if (!drag) { return; }
     dragRef.current = null;
     setDragRegion(null);
-    if (!drag.moved) { onClick(drag.region.kind === 'box' ? drag.region.a : drag.region.pts[0]!, drag.combine); }
+    if (!drag.moved) { onClick(drag.region.kind === 'box' ? drag.region.a : drag.region.pts[0]!, drag.combine, ev); }
   };
 
   const onLayerDown = (ev: React.PointerEvent, { layer, shift }: PlacedLayer) => {
@@ -354,7 +383,7 @@ const StorylineDrawing = ({
 
   const [top, height] = [y - padY, h + 2 * padY];
   const grabbable = movable && (hovered || moveDraft !== null);
-  return <div className="storyline-container">
+  return <div className="storyline-frame"><div className="storyline-container" onScroll={() => setPopup(null)}>
     <svg ref={svgRef} data-target={target} viewBox={`${x - padX} ${top} ${w + 2 * padX} ${height}`} width={w + 30}
       {...cls({ "storyline-selecting": active, "storyline-grab": grabbable && canReorder, "storyline-grab-blocked": grabbable && !canReorder })}
       onPointerLeave={() => { if (!moveDragRef.current) { setHovered(false); } }}
@@ -368,10 +397,13 @@ const StorylineDrawing = ({
           <line {...cls("layer-handle-grip")} x1={l.x * oneDistance} x2={l.x * oneDistance} y1={top} y2={top + height} />
         </g>) : ""}
       {band ? <clipPath id="selection-band"><rect x={band[0]} y={top} width={band[1] - band[0]} height={height} /></clipPath> : ""}
-      {drawFrags(oneDistance, shownFragments, selection, grabbable && canReorder)}
+      {drawFrags(oneDistance, shownFragments, selection, grabbable && canReorder, colors)}
       {dragRegion ? drawRegion(dragRegion) : ""}
       {moveDraft && !moveDraft.dropped ? drawMoveLabel(moveDraft) : ""}
     </svg>
+  </div>
+    {popup && onColorChange ? <CharacterPopup ref={popupRef} name={names?.get(popup.char) ?? popup.char} position={popup.position}
+      color={colors.get(popup.char) ?? defaultColor} setColor={c => onColorChange(popup.char, c)} /> : ""}
   </div>;
 }
 
@@ -513,7 +545,8 @@ const bbox = (pts: (readonly [number, number])[], s: number = 1) => {
 }
 
 /** `showGrip`: highlight the part of the selection that dragging moves (within the band of its span). */
-const drawFrags = (oneDistance: number, frags: DrawingFrag[], selection: Selection = emptySelection, showGrip = false) => {
+const drawFrags = (oneDistance: number, frags: DrawingFrag[], selection: Selection = emptySelection, showGrip = false,
+  colors: CharacterColors = noColors) => {
   const pathFrags: Map<string, string[]> = new Map();
   const meetingFrags: { key: string, selectable: boolean, d: string }[] = [];
   const s = oneDistance;
@@ -539,7 +572,8 @@ const drawFrags = (oneDistance: number, frags: DrawingFrag[], selection: Selecti
       {meetingFrags.filter(m => selection.interactions.has(m.key)).map(m => <path key={'m' + m.key} d={m.d} />)}
     </g> : ""}
     {chars.map(([id, frags]) =>
-      <path key={id} data-char={id} d={frags.join(" ")} stroke="black" strokeWidth={3} fill="none"
+      <path key={id} data-char={id} d={frags.join(" ")} stroke={defaultColor} strokeWidth={3} fill="none"
+        style={colors.has(id) ? { stroke: colors.get(id) } : undefined} // also while it is selected
         {...cls({ "sel-char": selection.characters.has(id), "sel-dimmed": anySelected && !selection.characters.has(id) })} />
     )}
     {meetingFrags.map(({ key, selectable, d }) =>

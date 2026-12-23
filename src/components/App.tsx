@@ -24,6 +24,7 @@ import { LayerShifts, noShifts } from "../model/LayerPlacement";
 import { applyOrders, Orders } from "../model/Reorder";
 import { useLayout } from "./useLayout";
 import { cls } from "../model/Utils";
+import { CharacterColors } from "./CharacterPopup";
 import "./PKColors.css";
 import "./App.css";
 
@@ -82,6 +83,9 @@ export const App = () => {
 
   const [layerShifts, setLayerShifts] = useState<LayerShifts>(noShifts); // layers moved by hand
 
+  const [colors, setColors] = useState<CharacterColors>(new Map());
+  const setColor = useCallback((char: string, color: string) => setColors(cs => new Map(cs).set(char, color)), []);
+
   const [rawSelection, setSelection] = useState<Selection>(emptySelection);
   const [selectionTool, setSelectionTool] = useState<SelectionTool>('box');
   const [selectionTarget, setSelectionTarget] = useState<SelectionTarget>('both');
@@ -137,6 +141,7 @@ export const App = () => {
     setConfig(c => ({ ...c, alignmentMode: optConfig.initialAlignment }));
     setSelection(emptySelection);
     setLayerShifts(noShifts);
+    setColors(new Map());
     setAccepted([]);
     setView(following);
     if (!optConfig.enabled) { setRun({ kind: 'disabled' }); return; }
@@ -302,7 +307,8 @@ export const App = () => {
       {laid ? <StorylineComponent fragments={laid.fragments} oneDistance={config.oneDistance} selection={selection}
         onSelectionChange={setSelection} tool={selectionTool} target={selectionTarget} onDragStart={onDragStart}
         layerShifts={layerShifts} onLayerShiftsChange={setLayerShifts}
-        story={laid.story} onReorder={canMove ? reorder : undefined} moveBlocked={moveBlocked} outdated={layout.computing} /> : ""}
+        story={laid.story} onReorder={canMove ? reorder : undefined} moveBlocked={moveBlocked} outdated={layout.computing}
+        names={loaded.names} colors={colors} onColorChange={setColor} /> : ""}
     </div>
     {laid ? <SelectionDetails selection={selection} story={laid.story} names={loaded.names} /> : ""}
   </React.Fragment>;

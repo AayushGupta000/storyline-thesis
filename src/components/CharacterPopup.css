@@ -1,0 +1,59 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+
+.character-popup {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--pk-light-gray);
+  border-radius: 1ex;
+  background-color: white;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  font-size: medium;
+}
+
+.character-popup-name {
+  overflow-wrap: anywhere;
+}
+
+.character-popup-colors {
+  display: grid;
+  grid-template-columns: repeat(5, 24px);
+  gap: 6px 10px;
+}
+
+.character-popup-colors button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid white;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.character-popup-colors button:hover {
+  box-shadow: 0 0 0 1px var(--pk-dark-gray);
+}
+
+.character-popup-colors button[aria-pressed="true"],
+.character-popup-colors button:focus-visible {
+  box-shadow: 0 0 0 2px #333;
+}
+
+.character-popup-custom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #555;
+  font-size: small;
+}
+
+.character-popup-custom input {
+  width: 44px;
+  height: 24px;
+  padding: 1px;
+  cursor: pointer;
+}

@@ -74,7 +74,9 @@ NarratiViz ILP
 > interaction up or down; the whole selection moves.  Lines can be grabbed where they
 > move, i.e. inside the light band.  Pressing anywhere else, or with shift/alt/ctrl,
 > changes the selection as usual.  A click selects the line (on the layers next to the
-> pointer) or interaction under the pointer, unless it is part of the selection already.  Selected characters move on all layers of the span, selected
+> pointer) or interaction under the pointer, unless it is part of the selection already.
+> Clicking a line also opens a popup with the character's name, where the color of its
+> line can be changed (kept until another file is loaded).  Selected characters move on all layers of the span, selected
 > interactions on their own layer.  On the layer where the drag started, the selection goes
 > where it is dropped.  On the other layers that take part it takes the places with the
 > fewest crossings, but never moves against the drag; among equally good places it passes

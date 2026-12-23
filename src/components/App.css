@@ -2,6 +2,11 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+/* what is placed on top of the drawing is not cut off by its scrolling container */
+.storyline-frame {
+  position: relative;
+}
+
 .storyline-container {
   overflow-x: auto;
 }
