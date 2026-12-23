@@ -13,7 +13,7 @@ import "./SolutionBrowser.css";
 export type Candidate = {
   /** e.g. "input order", "solution 3" */
   name: string,
-  origin: 'start' | 'solver' | 'selection',
+  origin: 'start' | 'solver' | 'selection' | 'manual',
   /** crossings of the whole drawing */
   crossings: number,
   /** seconds after the optimization started */

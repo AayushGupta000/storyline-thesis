@@ -32,7 +32,11 @@ export const SelectionToolbar = ({ tool, setTool, target, setTarget, selection, 
     <button disabled={isEmptySelection(selection)} onClick={() => setSelection(emptySelection)}>clear</button>
     <button disabled={!layersMoved} onClick={onResetLayers} title="undo moving layers by their gray lines">reset layers</button>
     {tool !== 'off'
-      ? <span {...cls("selection-hint")}>drag on the drawing · shift adds · alt/ctrl removes · esc clears</span> : ""}
+      ? <span {...cls("selection-hint", "selection-tool-hint")}>
+        {isEmptySelection(selection) ? "click a line or interaction, or drag on the drawing, to select"
+          : "drag selected lines or interactions up or down to reorder · click or drag elsewhere to select again"}
+        {" · shift adds · alt/ctrl removes · esc clears"}
+      </span> : ""}
   </div>;
 
 /** Lists the selected characters and interactions (rendered below the drawing so it does not shift it). */

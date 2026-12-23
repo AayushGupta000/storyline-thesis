@@ -5,11 +5,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { cls, matchByKind, pushMMap, unimplemented, windows2 } from "../model/Utils";
 import {
-  combineSelection, curveHit, emptySelection, interactionKey, isEmptySelection, LayerExtent, layersUnder, Pt, Region,
+  combineSelection, curveHit, emptySelection, interactionKey, isEmptySelection, LayerExtent, LayerSpan, layersUnder, parseInteractionKey, Pt, Region,
   regionBBox, Sampled, Selection, SelectionCombine, SelectionTarget, SelectionTool, shapeHit,
 } from "../model/Selection";
 import "./Selection.css";
 import { LayerShifts, noShifts, PlacedLayer, placeLayers } from "../model/LayerPlacement";
+import { Grab, movedOn, moveTarget, Orders, planReordering, previewFragments, Reordering } from "../model/Reorder";
 import { corners, DrawingFrag, JustifyConfig, justifyLayers, Pos, SLine } from "../model/Justify";
 import { Storyline, WithAlignedGroups, WithLayerDescriptions } from "../model/Storyline";
 import { scaleSLine, sLine2svg } from "./DrawingUtils";
@@ -47,6 +48,14 @@ type Props = {
   layerShifts?: LayerShifts,
   /** layers can be moved only if this is given */
   onLayerShiftsChange?: (s: LayerShifts) => void,
+  /** the storyline that `fragments` shows; needed for changing its order */
+  story?: Storyline<WithAlignedGroups>,
+  /** the selection can be dragged up and down only if this is given */
+  onReorder?: ((orders: Orders) => void) | undefined,
+  /** why it cannot be dragged at the moment, shown to users who try */
+  moveBlocked?: string | null,
+  /** a new layout is being computed, `fragments` still shows the previous one */
+  outdated?: boolean,
 };
 
 type Drag = { region: Region, base: Selection, combine: SelectionCombine, startClient: Pt, moved: boolean };
@@ -54,12 +63,31 @@ type Drag = { region: Region, base: Selection, combine: SelectionCombine, startC
 /** A layer being moved: `grabX` is where it was grabbed (in SVG user units), `shift` its shift at that time. */
 type LayerDrag = { layer: number, grabX: number, shift: number, startClientX: number, moved: boolean };
 
+/**
+ * The selection being moved up or down; `startY` is where it was grabbed (in SVG user units).
+ * `blocked`: it stays where it is, for this reason.
+ */
+type MoveDrag = {
+  grab: Grab, start: Pt, startY: number, startClientY: number, moved: boolean, blocked: string | null,
+  /** the result for the place the pointer was at last; most pointer movements do not change the place */
+  last?: { place: string, plan: Reordering | null },
+};
+
+/** What is shown for it: the resulting order (null: unchanged). Once `dropped`, until its layout is there. */
+type MoveDraft = { plan: Reordering | null, pointer: Pt, flipLabel: boolean, dropped: boolean, blocked: string | null };
+
+/** How close to a selected line or interaction (in screen pixels) the pointer has to be to grab it. */
+const GRAB_DISTANCE = 8, GRAB_DISTANCE_INTERACTION = 4;
+
+/** Space needed for the text next to the pointer (in screen pixels, roughly). */
+const LABEL_WIDTH = 330;
+
 /** Space around the drawing; at the top and bottom the layer handles stick out into it. */
 const padX = 10, padY = 20;
 
 const StorylineDrawing = ({
   fragments: layoutFragments, oneDistance, selection = emptySelection, onSelectionChange, tool = 'off', target = 'both',
-  onDragStart, layerShifts = noShifts, onLayerShiftsChange,
+  onDragStart, layerShifts = noShifts, onLayerShiftsChange, story, onReorder, moveBlocked = null, outdated = false,
 }: Props) => {
   const layerDragRef = useRef<LayerDrag | null>(null);
   // while a layer is being moved: the shifts so far, and the width of the drawing before
@@ -78,15 +106,33 @@ const StorylineDrawing = ({
   const dragRef = useRef<Drag | null>(null);
   const [dragRegion, setDragRegion] = useState<Region | null>(null);
   const active = tool !== 'off' && onSelectionChange !== undefined;
+  // pressing on something selected drags it up or down, pressing anywhere else starts a new selection
+  const movable = active && story !== undefined && !isEmptySelection(selection);
+  const canReorder = onReorder !== undefined;
+  const [hovered, setHovered] = useState(false); // the pointer is over something that would be dragged
+  const moveDragRef = useRef<MoveDrag | null>(null);
+  const [moveDraft, setMoveDraft] = useState<MoveDraft | null>(null);
   const extents = useMemo(() => layerExtents(fragments, oneDistance), [fragments, oneDistance]);
 
   // geometry changes with every new layout -> resample lazily on the next selection
   useEffect(() => { samplesRef.current = null; }, [fragments, oneDistance]);
 
+  const moves = useMemo(() => movable ? movedOn(selection, story) : new Map<number, ReadonlySet<string>>(), [movable, selection, story]);
+  const band = useMemo(() => selection.span && !isEmptySelection(selection) ? spanBand(extents, selection.span) : null, [extents, selection]);
+  // after dropping, the preview stays until the new layout replaces it
+  const plan = moveDraft && (!moveDraft.dropped || outdated) ? moveDraft.plan : null;
+  const shownFragments = useMemo(() => plan ? previewFragments(fragments, plan) : fragments, [fragments, plan]);
+  useEffect(() => { if (moveDraft?.dropped && !outdated) { setMoveDraft(null); } }, [moveDraft, outdated]);
+  // the drawing was replaced or may not be changed any more: forget about a move that is underway
+  useEffect(() => {
+    if (moveDragRef.current) { moveDragRef.current = null; setMoveDraft(null); }
+  }, [layoutFragments, movable, canReorder]);
+
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key !== 'Escape') { return; }
       if (layerDragRef.current) { layerDragRef.current = null; setLayerDraft(null); return; }
+      if (moveDragRef.current) { moveDragRef.current = null; setMoveDraft(null); return; }
       if (!active) { return; }
       if (dragRef.current) { onSelectionChange(dragRef.current.base); dragRef.current = null; setDragRegion(null); }
       else { onSelectionChange(emptySelection); }
@@ -100,9 +146,10 @@ const StorylineDrawing = ({
     return [p.x, p.y];
   };
 
+  const samples = () => samplesRef.current ??= sampleDrawing(svgRef.current!, fragments, oneDistance);
+
   const hits = (region: Region): Selection => {
-    if (!samplesRef.current) { samplesRef.current = sampleDrawing(svgRef.current!, fragments, oneDistance); }
-    const { chars, meetings } = samplesRef.current;
+    const { chars, meetings } = samples();
     const bb = regionBBox(region);
     return {
       characters: new Set(target === 'interactions' ? [] : chars.filter(s => curveHit(s, region, bb)).map(s => s.id)),
@@ -111,23 +158,127 @@ const StorylineDrawing = ({
     };
   };
 
+  const pixel = () => 1 / (svgRef.current!.getScreenCTM()?.a ?? 1); // in SVG user units
+
+  const meetingAt = ([px, py]: Pt, accept: (id: string) => boolean): string | null => {
+    const m = GRAB_DISTANCE_INTERACTION * pixel();
+    return samples().meetings.find(({ id, bbox: b }) =>
+      accept(id) && px >= b.x0 - m && px <= b.x1 + m && py >= b.y0 - m && py <= b.y1 + m)?.id ?? null;
+  };
+
+  const closestChar = ([px, py]: Pt, accept: (id: string) => boolean): { id: string, distance: number } | null => {
+    let [id, distance]: [string | null, number] = [null, GRAB_DISTANCE * pixel()];
+    for (const s of samples().chars) {
+      const b = s.bbox;
+      if (!accept(s.id) || px < b.x0 - distance || px > b.x1 + distance || py < b.y0 - distance || py > b.y1 + distance) { continue; }
+      for (let i = 0; i < s.xs.length; i++) {
+        const d = Math.hypot(s.xs[i]! - px, s.ys[i]! - py);
+        if (d <= distance) { distance = d; id = s.id; }
+      }
+    }
+    return id === null ? null : { id, distance };
+  };
+
+  /** What a click at p selects: an interaction, or the closest line on the layers next to p; empty if nothing is there. */
+  const clickedAt = (p: Pt): Selection => {
+    const meeting = target === 'characters' ? null : meetingAt(p, () => true);
+    if (meeting !== null) {
+      const { layer } = parseInteractionKey(meeting);
+      return { characters: new Set(), interactions: new Set([meeting]), span: [layer, layer] };
+    }
+    const all = target === 'interactions' ? null : closestChar(p, () => true);
+    if (!all) { return emptySelection; }
+    // where lines meet, prefer the one that is selected already
+    const selected = closestChar(p, id => selection.characters.has(id));
+    const id = selected && selected.distance <= all.distance + 1.5 * pixel() ? selected.id : all.id;
+    return { characters: new Set([id]), interactions: new Set(), span: layersUnder(extents, p[0], p[0]) };
+  };
+
+  const onClick = (p: Pt, combine: SelectionCombine) => {
+    const clicked = clickedAt(p);
+    if (isEmptySelection(clicked)) { // next to everything: clear the selection
+      if (combine === 'replace') { onSelectionChange!(emptySelection); }
+      return;
+    }
+    const isSelected = band !== null && p[0] >= band[0] && p[0] <= band[1]
+      && [...clicked.characters].every(c => selection.characters.has(c))
+      && [...clicked.interactions].every(i => selection.interactions.has(i));
+    if (isSelected && combine !== 'subtract') { return; }
+    onDragStart?.();
+    onSelectionChange!(combineSelection(selection, clicked, combine));
+  };
+
+  /**
+   * The selected interaction or character under the pointer, on the closest layer where it can be moved.
+   * Characters can only be grabbed where they move, i.e. within the span. With a modifier key the
+   * selection is changed instead.
+   */
+  const grabAt = (ev: React.PointerEvent): Grab | null => {
+    if (!movable || !band || combineMode(ev) !== 'replace') { return null; }
+    const p = toSvg(ev);
+    const px = p[0];
+    const meeting = meetingAt(p, id => selection.interactions.has(id));
+    if (meeting !== null) {
+      const { layer, topChar } = parseInteractionKey(meeting);
+      return { layer, char: topChar };
+    }
+    if (px < band[0] || px > band[1]) { return null; }
+    const char = closestChar(p, id => selection.characters.has(id))?.id;
+    if (char === undefined) { return null; }
+    let grab: Grab | null = null;
+    let distance = Infinity;
+    for (const { layer, x: center } of layers) {
+      const d = Math.abs(center * oneDistance - px);
+      if (d < distance && moves.get(layer)?.has(char)) { distance = d; grab = { layer, char }; }
+    }
+    return grab;
+  };
+
+  const onMoveDrag = (ev: React.PointerEvent, drag: MoveDrag) => {
+    if (!drag.moved) {
+      if (Math.abs(ev.clientY - drag.startClientY) < 3) { return; }
+      drag.moved = true;
+      if (drag.blocked === null) { onDragStart?.(); }
+    }
+    const pointer = toSvg(ev);
+    const visible = svgRef.current!.parentElement!.getBoundingClientRect(); // the drawing may be scrolled
+    const flipLabel = visible.right - ev.clientX < LABEL_WIDTH && ev.clientX - visible.left > LABEL_WIDTH;
+    if (drag.blocked !== null) { setMoveDraft({ plan: null, pointer, flipLabel, dropped: false, blocked: drag.blocked }); return; }
+    const { layer, char } = drag.grab;
+    const target = moveTarget(story!.layers[layer]!.groups, moves.get(layer)!, char, (pointer[1] - drag.startY) / oneDistance);
+    const place = target ? `${target.side} ${target.anchor.join(",")}` : "";
+    if (drag.last?.place !== place) { drag.last = { place, plan: target && planReordering(story!, moves, drag.grab, target) }; }
+    setMoveDraft({ plan: drag.last.plan, pointer, flipLabel, dropped: false, blocked: null });
+  };
+
   const onPointerDown = (ev: React.PointerEvent<SVGSVGElement>) => {
     if (!active || ev.button !== 0) { return; }
     ev.preventDefault();
     ev.currentTarget.setPointerCapture(ev.pointerId);
     const p = toSvg(ev);
+    const grab = grabAt(ev);
+    setHovered(grab !== null);
+    if (grab) {
+      const blocked = canReorder ? null : moveBlocked ?? "wait until the new layout is there";
+      moveDragRef.current = { grab, start: p, startY: p[1], startClientY: ev.clientY, moved: false, blocked };
+      return;
+    }
     dragRef.current = {
       region: tool === 'box' ? { kind: 'box', a: p, b: p } : { kind: 'lasso', pts: [p] },
       base: selection,
-      combine: ev.shiftKey ? 'add' : (ev.altKey || ev.ctrlKey || ev.metaKey) ? 'subtract' : 'replace',
+      combine: combineMode(ev),
       startClient: [ev.clientX, ev.clientY],
       moved: false,
     };
   };
 
   const onPointerMove = (ev: React.PointerEvent<SVGSVGElement>) => {
+    if (moveDragRef.current) { onMoveDrag(ev, moveDragRef.current); return; }
     const drag = dragRef.current;
-    if (!drag) { return; }
+    if (!drag) {
+      if (!layerDragRef.current) { setHovered(grabAt(ev) !== null); }
+      return;
+    }
     const p = toSvg(ev);
     if (!drag.moved && Math.hypot(ev.clientX - drag.startClient[0], ev.clientY - drag.startClient[1]) < 4) { return; }
     if (!drag.moved) { onDragStart?.(); }
@@ -144,17 +295,32 @@ const StorylineDrawing = ({
     onSelectionChange!(combineSelection(drag.base, hits(drag.region), drag.combine));
   };
 
+  const onPointerCancel = () => { // what was selected so far stays
+    moveDragRef.current = null;
+    dragRef.current = null;
+    setMoveDraft(null);
+    setDragRegion(null);
+  };
+
   const onPointerUp = () => {
+    if (moveDragRef.current) {
+      const { moved, start } = moveDragRef.current;
+      moveDragRef.current = null;
+      if (!moved) { onClick(start, 'replace'); return; } // may be closer to something that is not selected
+      setMoveDraft(d => d?.plan ? { ...d, dropped: true } : null);
+      if (moveDraft?.plan) { setHovered(false); onReorder?.(moveDraft.plan.orders); }
+      return;
+    }
     const drag = dragRef.current;
     if (!drag) { return; }
     dragRef.current = null;
     setDragRegion(null);
-    // a plain click (no drag) on the drawing clears the selection
-    if (!drag.moved && drag.combine === 'replace') { onSelectionChange!(emptySelection); }
+    if (!drag.moved) { onClick(drag.region.kind === 'box' ? drag.region.a : drag.region.pts[0]!, drag.combine); }
   };
 
   const onLayerDown = (ev: React.PointerEvent, { layer, shift }: PlacedLayer) => {
     if (ev.button !== 0) { return; }
+    if (grabAt(ev)) { return; } // a selected line next to the layer's line is moved instead
     ev.preventDefault();
     ev.stopPropagation(); // do not select
     ev.currentTarget.setPointerCapture(ev.pointerId);
@@ -187,11 +353,13 @@ const StorylineDrawing = ({
   };
 
   const [top, height] = [y - padY, h + 2 * padY];
+  const grabbable = movable && (hovered || moveDraft !== null);
   return <div className="storyline-container">
-    <svg ref={svgRef} viewBox={`${x - padX} ${top} ${w + 2 * padX} ${height}`} width={w + 30}
-      {...cls({ "storyline-selecting": active })}
-      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
-      {selection.span && !isEmptySelection(selection) ? drawSpan(extents, selection.span, top, height) : ""}
+    <svg ref={svgRef} data-target={target} viewBox={`${x - padX} ${top} ${w + 2 * padX} ${height}`} width={w + 30}
+      {...cls({ "storyline-selecting": active, "storyline-grab": grabbable && canReorder, "storyline-grab-blocked": grabbable && !canReorder })}
+      onPointerLeave={() => { if (!moveDragRef.current) { setHovered(false); } }}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}>
+      {band ? <rect {...cls("selection-span")} x={band[0]} y={top} width={band[1] - band[0]} height={height} /> : ""}
       {onLayerShiftsChange ? layers.map(l =>
         <g key={l.layer} data-layer={l.layer} {...cls("layer-handle", { "layer-handle-dragged": layerDraft?.layer === l.layer })}
           onPointerDown={ev => onLayerDown(ev, l)} onPointerMove={onLayerMove} onPointerUp={onLayerUp} onPointerCancel={onLayerUp}>
@@ -199,8 +367,10 @@ const StorylineDrawing = ({
           <line {...cls("layer-handle-line")} x1={l.x * oneDistance} x2={l.x * oneDistance} y1={top} y2={top + height} />
           <line {...cls("layer-handle-grip")} x1={l.x * oneDistance} x2={l.x * oneDistance} y1={top} y2={top + height} />
         </g>) : ""}
-      {drawFrags(oneDistance, fragments, selection)}
+      {band ? <clipPath id="selection-band"><rect x={band[0]} y={top} width={band[1] - band[0]} height={height} /></clipPath> : ""}
+      {drawFrags(oneDistance, shownFragments, selection, grabbable && canReorder)}
       {dragRegion ? drawRegion(dragRegion) : ""}
+      {moveDraft && !moveDraft.dropped ? drawMoveLabel(moveDraft) : ""}
     </svg>
   </div>;
 }
@@ -220,14 +390,28 @@ const layerExtents = (frags: DrawingFrag[], s: number): LayerExtent[] => {
   return [...byLayer.entries()].sort(([a], [b]) => a - b).map(([layer, e]) => ({ layer, ...e }));
 };
 
-/** A light band behind the layers of the selection's span. */
-const drawSpan = (extents: LayerExtent[], [first, last]: readonly [number, number], y: number, h: number) => {
+/** Horizontal range of the layers of the selection's span; drawn as a light band. */
+const spanBand = (extents: LayerExtent[], [first, last]: LayerSpan): Pt | null => {
   const inSpan = extents.filter(e => e.layer >= first && e.layer <= last);
-  if (inSpan.length === 0) { return ""; }
+  if (inSpan.length === 0) { return null; }
   const pad = 6;
-  const x0 = Math.min(...inSpan.map(e => e.x0)) - pad, x1 = Math.max(...inSpan.map(e => e.x1)) + pad;
-  return <rect {...cls("selection-span")} x={x0} y={y} width={x1 - x0} height={h} />;
+  return [Math.min(...inSpan.map(e => e.x0)) - pad, Math.max(...inSpan.map(e => e.x1)) + pad];
 };
+
+const combineMode = (ev: React.PointerEvent): SelectionCombine =>
+  ev.shiftKey ? 'add' : (ev.altKey || ev.ctrlKey || ev.metaKey) ? 'subtract' : 'replace';
+
+const describeMove = (plan: Reordering | null) => {
+  if (!plan) { return "same order"; }
+  const { crossings: n } = plan;
+  return n === 0 ? "same number of crossings" : `${n > 0 ? "+" : "\u2212"}${Math.abs(n)} crossing${Math.abs(n) === 1 ? "" : "s"}`;
+};
+
+/** What dropping the selection here would do, next to the pointer (to its left near the right edge). */
+const drawMoveLabel = ({ plan, pointer: [px, py], flipLabel, blocked }: MoveDraft) =>
+  <text {...cls("move-label")} x={flipLabel ? px - 16 : px + 16} y={py - 10} textAnchor={flipLabel ? "end" : "start"}>
+    {blocked ?? describeMove(plan)}
+  </text>;
 
 const drawRegion = (r: Region) => r.kind === 'box'
   ? <rect {...cls("selection-region")} x={Math.min(r.a[0], r.b[0])} y={Math.min(r.a[1], r.b[1])}
@@ -328,7 +512,8 @@ const bbox = (pts: (readonly [number, number])[], s: number = 1) => {
   return [xmin * s, ymin * s, (xmax - xmin) * s, (ymax - ymin) * s] as const;
 }
 
-const drawFrags = (oneDistance: number, frags: DrawingFrag[], selection: Selection = emptySelection) => {
+/** `showGrip`: highlight the part of the selection that dragging moves (within the band of its span). */
+const drawFrags = (oneDistance: number, frags: DrawingFrag[], selection: Selection = emptySelection, showGrip = false) => {
   const pathFrags: Map<string, string[]> = new Map();
   const meetingFrags: { key: string, selectable: boolean, d: string }[] = [];
   const s = oneDistance;
@@ -349,6 +534,10 @@ const drawFrags = (oneDistance: number, frags: DrawingFrag[], selection: Selecti
   chars.sort(([a], [b]) => +selection.characters.has(a) - +selection.characters.has(b));
 
   return <React.Fragment>
+    {showGrip ? <g {...cls("sel-grip")} clipPath="url(#selection-band)">
+      {chars.filter(([id]) => selection.characters.has(id)).map(([id, frags]) => <path key={id} d={frags.join(" ")} />)}
+      {meetingFrags.filter(m => selection.interactions.has(m.key)).map(m => <path key={'m' + m.key} d={m.d} />)}
+    </g> : ""}
     {chars.map(([id, frags]) =>
       <path key={id} data-char={id} d={frags.join(" ")} stroke="black" strokeWidth={3} fill="none"
         {...cls({ "sel-char": selection.characters.has(id), "sel-dimmed": anySelected && !selection.characters.has(id) })} />

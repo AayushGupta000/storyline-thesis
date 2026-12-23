@@ -57,12 +57,18 @@ function parseMaster(text) {
 
 const groupKey = g => [...g].sort().join(',');
 const layerKey = groups => groups.map(groupKey).sort().join(';');
+const orderKey = groups => groups.map(g => g.join(',')).join(';');
 
 /**
  * Build the .sl instance. Returns the .sl text plus the bookkeeping needed to
  * map the solver's result back onto the master file.
+ *
+ * With `keepOrders`, a repeated layer is only left out if it is also ordered like the one before
+ * it. Then the .sl layers describe the current layout exactly, which matters if it is the starting
+ * point (window.js); a complete optimization does not need it, as an optimal solution exists in which
+ * repeated layers are ordered equally.
  */
-function masterToSl(master) {
+function masterToSl(master, { keepOrders = false } = {}) {
   const { layers } = master;
 
   // A character must be present in every layer between its first and last appearance.
@@ -93,7 +99,7 @@ function masterToSl(master) {
   for (const layer of layers) {
     const nChars = layer.groups.reduce((s, g) => s + g.length, 0);
     if (nChars < 2) { layerToSl.push(-1); continue; }
-    const key = layerKey(layer.groups);
+    const key = (keepOrders ? orderKey : layerKey)(layer.groups);
     if (key === lastKey) { layerToSl.push(slLines.length - 1); continue; }
     slLayerGroups.push(layer.groups);
 

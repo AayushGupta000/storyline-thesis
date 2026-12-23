@@ -70,6 +70,14 @@
   font-size: small;
 }
 
+/* always on a line of its own: it changes while selecting, which must not shift the drawing */
+.selection-tool-hint {
+  flex-basis: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .selection-details {
   margin: 0 1ex 1ex;
   font-size: small;
@@ -85,6 +93,42 @@
 .selection-span {
   fill: rgba(31, 120, 180, 0.07);
   stroke: none;
+  pointer-events: none;
+}
+
+/* can be selected with a click */
+.storyline-selecting:not([data-target="interactions"]) [data-char],
+.storyline-selecting:not([data-target="characters"]) [data-interaction] {
+  cursor: pointer;
+}
+
+/* the pointer is over something selected: pressing there moves the selection up and down */
+.storyline-grab,
+.storyline-grab .layer-handle,
+.storyline-selecting.storyline-grab[data-target] path {
+  cursor: ns-resize;
+}
+
+.storyline-grab-blocked,
+.storyline-grab-blocked .layer-handle,
+.storyline-selecting.storyline-grab-blocked[data-target] path {
+  cursor: not-allowed;
+}
+
+.sel-grip path {
+  fill: none;
+  stroke: var(--pk-light-blue);
+  stroke-width: 13;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.move-label {
+  font-size: 15px;
+  fill: var(--pk-dark-blue);
+  stroke: white;
+  stroke-width: 5;
+  paint-order: stroke;
   pointer-events: none;
 }
 

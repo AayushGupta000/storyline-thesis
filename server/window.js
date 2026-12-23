@@ -42,7 +42,7 @@ function countCrossingsIn(layerGroups, from, to, pairOk) {
  *                   margin: number of master layers, weight: 1 | 3 | 10 | 'strict' }
  */
 function buildWindowModel(master, request) {
-  const conv = masterToSl(master);
+  const conv = masterToSl(master, { keepOrders: true });
   const L = master.layers.length;
   const clamp = t => Math.max(0, Math.min(L - 1, t));
   const [s0, s1] = [clamp(Math.min(...request.span)), clamp(Math.max(...request.span))];
@@ -69,12 +69,8 @@ function buildWindowModel(master, request) {
 
   const idx = c => conv.slIndex.get(c);              // 1-based .sl index
   const isFree = t => t >= F0 && t <= F1;
-  // current top-to-bottom order (codes). Consecutive equal master layers share one .sl layer but
-  // may be ordered differently in the file; for the fixed layer before the window use the copy
-  // that is adjacent to it (the window itself is rewritten completely).
-  const order = t => t < F0
-    ? master.layers[conv.layerToSl.lastIndexOf(t)].groups.flat()
-    : conv.slLayerGroups[t].flat();
+  // current top-to-bottom order (codes); master layers that share a .sl layer are ordered equally
+  const order = t => conv.slLayerGroups[t].flat();
   const v = (t, a, b) => `x_${t}_${a}_${b}`;          // a < b (indices); 1 = a above b
 
   // a literal "a above b" in a free layer as [name, coef, constant]

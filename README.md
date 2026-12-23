@@ -60,13 +60,30 @@ NarratiViz ILP
 > side of the solution being shown, keeping every other layer fixed, with crossings that
 > involve a selected character inside the span weighted 1×/3×/10× or *strict* (a weight
 > larger than all other crossing terms together, i.e. first the fewest selected
-> crossings, then the fewest other ones).
+> crossings, then the fewest other ones).  Consecutive layers with the same groups are
+> solved as one layer only if they are ordered equally, so the solver starts from exactly
+> the layout being shown.
 > The window is a separate linear-ordering ILP written as an LP file and solved with
 > Gurobi's `gurobi_cl`, starting from the current layout (60 s limit); `storyline_sl`
 > is not involved.  It is a job like the one above: every solution that improves the
 > weighted objective can be browsed while it runs.  The bars then show the crossings the
 > window can change, with those of the selection in orange.  Using an improvement adds
 > it to the storyline's solutions; discarding returns to the layout it started from.
+>
+> **Change the order by hand** (`src/model/Reorder.ts`): drag a selected line or
+> interaction up or down; the whole selection moves.  Lines can be grabbed where they
+> move, i.e. inside the light band.  Pressing anywhere else, or with shift/alt/ctrl,
+> changes the selection as usual.  A click selects the line (on the layers next to the
+> pointer) or interaction under the pointer, unless it is part of the selection already.  Selected characters move on all layers of the span, selected
+> interactions on their own layer.  On the layer where the drag started, the selection goes
+> where it is dropped.  On the other layers that take part it takes the places with the
+> fewest crossings, but never moves against the drag; among equally good places it passes
+> the same characters.  This is a dynamic program over these layers in the browser (no
+> solver), exact unless parts of several groups move on the same layer.  Groups
+> stay contiguous, so a character whose group is not selected completely only moves
+> within its group.  While dragging, a preview and the change in crossings are shown;
+> dropping adds a "manual edit" to the solutions and lays it out again.  Available when no
+> solver is running.
 
 NarratiViz
 ----------

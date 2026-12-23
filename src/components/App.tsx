@@ -10,7 +10,7 @@ import { masterFilesWithSource, SelectFile } from "./StorylineFromFile";
 import { defaultConfig, UserConfig } from "../model/Config";
 import { SettingsComponent } from "./SettingsComponent";
 import { countCrossings, printMetrics } from "../model/Metrics";
-import { MasterStoryline } from "../io/sgb";
+import { MasterStoryline, parseMaster } from "../io/sgb";
 import { BackendHealth, checkBackend, followJob, startJob, startSelectionJob, stopJob } from "../io/optimizer";
 import { Laid, layoutConfig } from "../model/Layout";
 import { describeOptimizerConfig, loadOptimizerConfig, OptimizerConfig, saveOptimizerConfig } from "../model/OptimizerConfig";
@@ -21,6 +21,7 @@ import { SelectionDetails, SelectionToolbar } from "./SelectionToolbar";
 import { emptySelection, interactionKey, parseInteractionKey, Selection, SelectionTarget, SelectionTool } from "../model/Selection";
 import { SelectionBrowser, selectionCandidates, SelectionOptimizerBar, SelectionRun } from "./SelectionOptimizer";
 import { LayerShifts, noShifts } from "../model/LayerPlacement";
+import { applyOrders, Orders } from "../model/Reorder";
 import { useLayout } from "./useLayout";
 import { cls } from "../model/Utils";
 import "./PKColors.css";
@@ -75,7 +76,7 @@ export const App = () => {
 
   // crossing minimization of the whole storyline
   const [run, setRun] = useState<MainRun>({ kind: 'disabled' });
-  const [accepted, setAccepted] = useState<Candidate[]>([]); // results of optimizing selections that were put to use
+  const [accepted, setAccepted] = useState<Candidate[]>([]); // results of optimizing selections that were put to use, manual edits
   const [view, setView] = useState<View>(following);
   const loadToken = useRef<object | null>(null); // identifies the current load; anything older is ignored
 
@@ -211,10 +212,31 @@ export const App = () => {
   const acceptSelectionResult = () => {
     if (!selRun || selPosition === 0) { return; }
     const { crossings, master } = selCandidates[selPosition]!;
-    const n = accepted.length + 1;
-    setAccepted([...accepted, { name: `selection result ${n} (from ${selRun.base.name.replace(/ \(.*/, "")})`, origin: 'selection', crossings, master }]);
-    setView({ position: candidates.length, follow: false });
+    addCandidate("selection result", 'selection', selRun.base, crossings, master);
     closeSelectionRun();
+  };
+
+  /** Add a layout made from `base` to the solutions of the whole storyline and show it. */
+  const addCandidate = (kind: string, origin: Candidate['origin'], base: Candidate, crossings: number, master: string) => {
+    const n = accepted.filter(c => c.origin === origin).length + 1;
+    setAccepted([...accepted, { name: `${kind} ${n} (from ${base.name.replace(/ \(.*/, "")})`, origin, crossings, master }]);
+    setView({ position: candidates.length, follow: false });
+  };
+
+  // --- changing the order by hand
+
+  /** Like optimizing a selection only without a running solver: its new solutions are listed before the manual edits. */
+  const moveBlocked = isSolving(run) ? "to move this, stop the solver first"
+    : selRun ? "use or discard the optimized selection first" : null;
+  // the order is changed in what is drawn, which may still be the previous layout
+  const canMove = moveBlocked === null && current !== null && layout.shown?.master === current.master;
+
+  const reorder = (orders: Orders) => {
+    if (!canMove) { return; }
+    const master = applyOrders(current.master, orders);
+    const parsed = parseMaster(master);
+    if (parsed.kind === 'error') { throw new Error(parsed.msg); } // only group lists were permuted
+    addCandidate("manual edit", 'manual', current, countCrossings(parsed.story), master);
   };
 
   // --- moving through the solutions
@@ -279,7 +301,8 @@ export const App = () => {
       {layout.computing ? <span {...cls("drawing-label")}><FontAwesomeIcon icon={faSpinner} spin /> computing layout…</span> : ""}
       {laid ? <StorylineComponent fragments={laid.fragments} oneDistance={config.oneDistance} selection={selection}
         onSelectionChange={setSelection} tool={selectionTool} target={selectionTarget} onDragStart={onDragStart}
-        layerShifts={layerShifts} onLayerShiftsChange={setLayerShifts} /> : ""}
+        layerShifts={layerShifts} onLayerShiftsChange={setLayerShifts}
+        story={laid.story} onReorder={canMove ? reorder : undefined} moveBlocked={moveBlocked} outdated={layout.computing} /> : ""}
     </div>
     {laid ? <SelectionDetails selection={selection} story={laid.story} names={loaded.names} /> : ""}
   </React.Fragment>;
